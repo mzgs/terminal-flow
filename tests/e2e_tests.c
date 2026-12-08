@@ -127,8 +127,8 @@ static void test_e2e_live_terminal(void) {
     CHECK(p != NULL && p->session != NULL, "create live local PTY pane");
     if (!p || !p->session) { rm_rf_tmp(dir); return; }
 
-    /* Send command & verify live output appears on screen */
-    tf_pane_send_command(p, "echo E2E_MARKER_98765");
+    /* Send command & verify live output appears on screen (split literal so PTY echo doesn't match early) */
+    tf_pane_send_command(p, "printf 'E2E_%s\\n' MARKER_98765");
     CHECK(wait_for_screen_substr(p, "E2E_MARKER_98765", 4000), "live PTY echoes command output");
 
     /* Verify in-terminal search finds our marker */
@@ -141,7 +141,7 @@ static void test_e2e_live_terminal(void) {
     snprintf(sub, sizeof sub, "%s/subcwd", dir);
     mkdir(sub, 0755);
     char cd_cmd[600];
-    snprintf(cd_cmd, sizeof cd_cmd, "cd '%s' && echo CWD_READY_123", sub);
+    snprintf(cd_cmd, sizeof cd_cmd, "cd '%s' && printf 'CWD_%%s\\n' READY_123", sub);
     tf_pane_send_command(p, cd_cmd);
     CHECK(wait_for_screen_substr(p, "CWD_READY_123", 4000), "cd command executed");
 
@@ -183,7 +183,7 @@ static void test_e2e_live_terminal(void) {
     /* Verify restart spawns a fresh responsive shell */
     tf_pane_restart(p);
     sleep_ms(150);
-    tf_pane_send_command(p, "echo RESTART_ALIVE_42");
+    tf_pane_send_command(p, "printf 'RESTART_%s\\n' ALIVE_42");
     CHECK(wait_for_screen_substr(p, "RESTART_ALIVE_42", 4000), "tf_pane_restart spawns live shell");
 
     tf_pane_destroy(p);
@@ -218,7 +218,7 @@ static void test_e2e_workspace_session_roundtrip(void) {
     ws1.tabs[1].browser_width = 29.0f;
 
     tf_pane *p2 = tf_workspace_active_pane(&ws1);
-    tf_pane_send_command(p2, "echo SESSION_SURVIVED_777");
+    tf_pane_send_command(p2, "printf 'SESSION_%s\\n' SURVIVED_777");
     CHECK(wait_for_screen_substr(p2, "SESSION_SURVIVED_777", 4000), "tab 2 output ready before save");
 
     /* Test 4-pane split limit on tab 1 */
