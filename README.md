@@ -4,7 +4,19 @@ A native terminal workspace for developers working across local projects and rem
 
 TerminalFlow brings shell sessions, SSH connections, SFTP transfers, and a built-in file editor into one lightweight desktop app. Developers can run commands, inspect output, move files, and edit local or remote code without switching between separate terminal, file-transfer, and editor windows.
 
+![TerminalFlow showcase: split panes, SSH and SFTP, and a built-in editor](assets/terminalflow-showcase.png)
+
 **Split panes · SSH & SFTP · Built-in editor**
+
+## Install
+
+Install or update the latest release on macOS or Linux directly from GitHub Releases (avoids browser `com.apple.quarantine` Gatekeeper warnings for non-notarized macOS builds):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mzgs/terminal-flow/main/install.sh | sh
+```
+
+Pass a specific tag with `sh -s -- v0.1.3`, or override `REPO`, `VERSION`, and `INSTALL_DIR` via environment variables. On macOS this installs into `/Applications` (or `~/Applications` if `/Applications` is not writable); on Linux it installs the binary into `~/.local/bin` along with its `.desktop` entry and icon into `~/.local/share`. Windows archives are available on [GitHub Releases](https://github.com/mzgs/terminal-flow/releases/latest).
 
 ## Who it is for
 
@@ -172,16 +184,6 @@ Commit and push your changes first, then run:
 The script bumps the `VERSION` in `CMakeLists.txt` (or takes an explicit `MAJOR.MINOR.PATCH` argument), optionally syncs macOS signing secrets from `~/.macos-codesign` via `gh`, commits, creates an annotated `vX.Y.Z` tag, and pushes to trigger `.github/workflows/ci.yml`.
 
 When all native builds and tests pass, the workflow publishes a macOS app ZIP, a Linux tarball, and a Windows ZIP to GitHub Releases with generated release notes.
-
-### Install latest release (macOS / Linux)
-
-Install or update directly from GitHub Releases (avoids browser `com.apple.quarantine` Gatekeeper warnings for non-notarized macOS builds):
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/mzgs/terminal-flow/main/install.sh | sh
-```
-
-Pass a specific tag with `sh -s -- v0.1.3`, or override `REPO`, `VERSION`, and `INSTALL_DIR` via environment variables. On macOS this installs into `/Applications` (or `~/Applications` if `/Applications` is not writable); on Linux it installs the binary into `~/.local/bin` along with its `.desktop` entry and icon into `~/.local/share`.
 
 ## Keyboard shortcuts
 
