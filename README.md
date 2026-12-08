@@ -171,7 +171,17 @@ Commit and push your changes first, then run:
 
 The script bumps the `VERSION` in `CMakeLists.txt` (or takes an explicit `MAJOR.MINOR.PATCH` argument), optionally syncs macOS signing secrets from `~/.macos-codesign` via `gh`, commits, creates an annotated `vX.Y.Z` tag, and pushes to trigger `.github/workflows/ci.yml`.
 
-When all native builds and tests pass, the workflow publishes a macOS app ZIP, a Linux tarball, and a Windows ZIP to GitHub Releases with generated release notes. On macOS and Linux, published releases can also be installed with `./install.sh`.
+When all native builds and tests pass, the workflow publishes a macOS app ZIP, a Linux tarball, and a Windows ZIP to GitHub Releases with generated release notes.
+
+### Install latest release (macOS / Linux)
+
+Install or update directly from GitHub Releases (avoids browser `com.apple.quarantine` Gatekeeper warnings for non-notarized macOS builds):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mzgs/terminal-flow/main/install.sh | sh
+```
+
+Pass a specific tag with `sh -s -- v0.1.3`, or override `REPO`, `VERSION`, and `INSTALL_DIR` via environment variables. On macOS this installs into `/Applications` (or `~/Applications` if `/Applications` is not writable); on Linux it installs the binary into `~/.local/bin` along with its `.desktop` entry and icon into `~/.local/share`.
 
 ## Keyboard shortcuts
 
