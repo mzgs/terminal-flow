@@ -35,10 +35,17 @@ static void test_automation_urls(void) {
     CHECK(!tf_automation_parse("terminalflow://new-terminal?cwd=relative/path", &req, err, sizeof err));
     CHECK(!tf_automation_parse("terminalflow://new-terminal?cwd=/nonexistent-tf-dir-xyz", &req, err, sizeof err));
 
+#ifdef _WIN32
+    CHECK(tf_automation_parse("terminalflow://new-terminal?cwd=C%3A%2FWindows&title=Build+Log&command=ls%20-la%0A",
+                              &req, err, sizeof err));
+    CHECK(req.kind == TF_AUTO_NEW_TERMINAL);
+    CHECK(strcmp(req.cwd, "C:/Windows") == 0);
+#else
     CHECK(tf_automation_parse("terminalflow://new-terminal?cwd=%2Ftmp&title=Build+Log&command=ls%20-la%0A",
                               &req, err, sizeof err));
     CHECK(req.kind == TF_AUTO_NEW_TERMINAL);
     CHECK(strcmp(req.cwd, "/tmp") == 0);
+#endif
     CHECK(strcmp(req.title, "Build Log") == 0);
     CHECK(strcmp(req.command, "ls -la\n") == 0);
 }

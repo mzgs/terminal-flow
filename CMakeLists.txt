@@ -43,16 +43,32 @@ endfunction()
 find_package(Threads REQUIRED)
 
 set(CUI_VTERM ON CACHE BOOL "Build Better-C-UI libvterm add-on" FORCE)
-# Prefer static libvterm.a so packaged apps (especially macOS .app bundles) have zero Homebrew dylib dependencies.
-find_path(TF_VTERM_INCLUDE_DIR NAMES vterm.h PATHS /opt/homebrew/include /usr/local/include)
-find_library(TF_VTERM_STATIC_LIB NAMES libvterm.a PATHS /opt/homebrew/lib /usr/local/lib)
-if(TF_VTERM_INCLUDE_DIR AND TF_VTERM_STATIC_LIB AND NOT TARGET VTerm::VTerm)
-    add_library(VTerm::VTerm STATIC IMPORTED GLOBAL)
-    set_target_properties(VTerm::VTerm PROPERTIES
-        IMPORTED_LOCATION "${TF_VTERM_STATIC_LIB}"
-        INTERFACE_INCLUDE_DIRECTORIES "${TF_VTERM_INCLUDE_DIR}")
-endif()
 include(FetchContent)
+if(NOT TARGET VTerm::VTerm)
+    # Build libvterm statically from source on all platforms so Windows needs no external
+    # install and packaged macOS/Linux binaries have no libvterm shared library dependency.
+    FetchContent_Declare(libvterm
+        GIT_REPOSITORY https://github.com/neovim/libvterm.git
+        GIT_TAG 934bc2fbf21800ac3458a499df8820ca5fb45fd3)
+    FetchContent_MakeAvailable(libvterm)
+    add_library(vterm STATIC
+        "${libvterm_SOURCE_DIR}/src/encoding.c"
+        "${libvterm_SOURCE_DIR}/src/keyboard.c"
+        "${libvterm_SOURCE_DIR}/src/mouse.c"
+        "${libvterm_SOURCE_DIR}/src/parser.c"
+        "${libvterm_SOURCE_DIR}/src/pen.c"
+        "${libvterm_SOURCE_DIR}/src/screen.c"
+        "${libvterm_SOURCE_DIR}/src/state.c"
+        "${libvterm_SOURCE_DIR}/src/unicode.c"
+        "${libvterm_SOURCE_DIR}/src/vterm.c")
+    set_target_properties(vterm PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(vterm PUBLIC $<BUILD_INTERFACE:${libvterm_SOURCE_DIR}/include>)
+    if(MSVC)
+        target_compile_definitions(vterm PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    install(TARGETS vterm EXPORT cuiVTermTargets ARCHIVE DESTINATION lib)
+    add_library(VTerm::VTerm ALIAS vterm)
+endif()
 FetchContent_Declare(cui
     GIT_REPOSITORY https://github.com/mzgs/Better-C-UI.git
     GIT_TAG aefbbfc1d5339efed3fbaf6baae20a86cd665aa8)

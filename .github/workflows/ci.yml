@@ -24,11 +24,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libx11-dev libvterm-dev xvfb
-
-      - name: Install macOS dependencies
-        if: runner.os == 'macOS'
-        run: brew install libvterm
+          sudo apt-get install -y libx11-dev xvfb
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

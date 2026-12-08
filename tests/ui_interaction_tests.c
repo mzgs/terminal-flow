@@ -13,6 +13,7 @@
 
 #ifndef _WIN32
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -186,6 +187,7 @@ static void test_tab_clicks_reorder_close_context_menu(void) {
     cui_destroy(ui);
 }
 
+#ifndef _WIN32
 static int g_sftp_edited = 0;
 static char g_sftp_edited_path[512] = "";
 static void on_test_edit_remote(void *user, const tf_ssh_profile *p, tf_sftp_conn *c, const char *path) {
@@ -193,6 +195,7 @@ static void on_test_edit_remote(void *user, const tf_ssh_profile *p, tf_sftp_con
     g_sftp_edited++;
     snprintf(g_sftp_edited_path, sizeof g_sftp_edited_path, "%s", path ? path : "");
 }
+#endif
 
 static void test_sftp_row_clicks_and_double_click(void) {
 #ifndef _WIN32
@@ -243,7 +246,8 @@ static void test_sftp_row_clicks_and_double_click(void) {
         cui_begin_frame(ui, 0.016f);
         tf_sftp_browser_draw(b, ui, &icons, &hooks, NULL);
         cui_end_frame(ui);
-        usleep(15000);
+        struct timespec ts = { 0, 15000000L };
+        nanosleep(&ts, NULL);
     }
 
     /* Find row 0 rect inside "sftp-files" scroll container */

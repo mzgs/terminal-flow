@@ -21,6 +21,7 @@
 #ifndef _WIN32
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -34,7 +35,8 @@ static int g_fail = 0;
 
 #ifndef _WIN32
 static void sleep_ms(int ms) {
-    usleep((useconds_t)ms * 1000u);
+    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
+    nanosleep(&ts, NULL);
 }
 
 static bool wait_for_screen_substr(tf_pane *p, const char *needle, int timeout_ms) {
