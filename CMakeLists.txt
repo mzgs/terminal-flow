@@ -200,7 +200,7 @@ if(APPLE)
         COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/resources/ssh-icons"
             "$<TARGET_BUNDLE_CONTENT_DIR:terminalflow>/Resources/ssh-icons"
-        COMMENT "Bundling TerminalFlow fonts and SSH icons")
+        COMMENT "Bundling ${APP_NAME} fonts and SSH icons")
     add_custom_target(run COMMAND $<TARGET_FILE:terminalflow> DEPENDS terminalflow
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" USES_TERMINAL VERBATIM)
 elseif(WIN32)

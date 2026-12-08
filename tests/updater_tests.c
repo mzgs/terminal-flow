@@ -16,7 +16,7 @@ static int failures = 0;
 } while (0)
 
 static void test_valid_repo(void) {
-    CHECK(app_updater_valid_repo("mzgs/C-GUI-Template"));
+    CHECK(app_updater_valid_repo("mzgs/terminal-flow"));
     CHECK(app_updater_valid_repo("owner_1/repo.name-2"));
     CHECK(!app_updater_valid_repo(NULL));
     CHECK(!app_updater_valid_repo(""));
@@ -33,29 +33,29 @@ static void test_extract_release_tag(void) {
     char tag[64];
 
     CHECK(app_updater_extract_release_tag(
-        "https://github.com/mzgs/C-GUI-Template/releases/tag/v0.1.5", tag, sizeof tag));
+        "https://github.com/mzgs/terminal-flow/releases/tag/v0.1.5", tag, sizeof tag));
     CHECK(strcmp(tag, "v0.1.5") == 0);
 
     CHECK(app_updater_extract_release_tag(
-        "https://github.com/mzgs/C-GUI-Template/releases/tag/v1.2.3-beta.1?foo=bar", tag, sizeof tag));
+        "https://github.com/mzgs/terminal-flow/releases/tag/v1.2.3-beta.1?foo=bar", tag, sizeof tag));
     CHECK(strcmp(tag, "v1.2.3-beta.1") == 0);
 
     CHECK(app_updater_extract_release_tag(
-        "https://github.com/mzgs/C-GUI-Template/releases/tag/0.2.0#notes", tag, sizeof tag));
+        "https://github.com/mzgs/terminal-flow/releases/tag/0.2.0#notes", tag, sizeof tag));
     CHECK(strcmp(tag, "0.2.0") == 0);
 
     CHECK(!app_updater_extract_release_tag(
-        "https://github.com/mzgs/C-GUI-Template/releases", tag, sizeof tag));
+        "https://github.com/mzgs/terminal-flow/releases", tag, sizeof tag));
     CHECK(!app_updater_extract_release_tag(
-        "https://github.com/mzgs/C-GUI-Template/releases/tag/", tag, sizeof tag));
+        "https://github.com/mzgs/terminal-flow/releases/tag/", tag, sizeof tag));
     CHECK(!app_updater_extract_release_tag(
-        "https://github.com/mzgs/C-GUI-Template/releases/tag/..", tag, sizeof tag));
+        "https://github.com/mzgs/terminal-flow/releases/tag/..", tag, sizeof tag));
     CHECK(!app_updater_extract_release_tag(
-        "https://github.com/mzgs/C-GUI-Template/releases/tag/v1.0%20bad", tag, sizeof tag));
+        "https://github.com/mzgs/terminal-flow/releases/tag/v1.0%20bad", tag, sizeof tag));
 
     char tiny[4];
     CHECK(!app_updater_extract_release_tag(
-        "https://github.com/mzgs/C-GUI-Template/releases/tag/v0.1.5", tiny, sizeof tiny));
+        "https://github.com/mzgs/terminal-flow/releases/tag/v0.1.5", tiny, sizeof tiny));
 }
 
 static void test_compare_versions(void) {
@@ -108,7 +108,7 @@ static void test_check_due(void) {
 }
 
 static void test_lifecycle(void) {
-    app_updater *u = app_updater_create("mzgs/C-GUI-Template", "0.1.0");
+    app_updater *u = app_updater_create("mzgs/terminal-flow", "0.1.0");
     CHECK(u != NULL);
     CHECK(!app_updater_is_busy(u));
     app_update_snapshot snap;
@@ -117,7 +117,7 @@ static void test_lifecycle(void) {
     app_updater_destroy(u);
 
     CHECK(app_updater_create("invalid-repo", "0.1.0") == NULL);
-    CHECK(app_updater_create("mzgs/C-GUI-Template", "") == NULL);
+    CHECK(app_updater_create("mzgs/terminal-flow", "") == NULL);
 }
 
 #ifdef __APPLE__
