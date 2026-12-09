@@ -814,6 +814,54 @@ static void test_settings_dir_rejects_file_and_env_path(void) {
     cleanup_test_dir(dir, path);
 }
 
+static void test_theme_sync_across_window_and_terminal(void) {
+    app_chrome chrome;
+    char dir[512], path[1024];
+    temp_settings_path("theme-sync", dir, sizeof dir, path, sizeof path);
+    init_test_chrome(&chrome, path);
+
+    cui_ctx *ui = cui_create(&(cui_ctx_desc){ .theme = CUI_THEME_DARK });
+    CHECK(ui != NULL);
+    if (!ui) {
+        app_chrome_shutdown(&chrome);
+        cleanup_test_dir(dir, path);
+        return;
+    }
+
+    /* Selecting a dark scheme updates both terminal scheme and full CUI theme tokens. */
+    chrome_set_scheme(&chrome, ui, "dracula");
+    CHECK(strcmp(chrome.settings.terminal.scheme, "dracula") == 0);
+    CHECK(chrome.settings.appearance.theme_mode == APP_THEME_DARK);
+    CHECK(cui_get_theme_mode(ui) == CUI_THEME_DARK);
+    cui_color bg = cui_color_of(ui, CUI_COLOR_BACKGROUND);
+    CHECK(bg.r == 0x28 && bg.g == 0x2a && bg.b == 0x36);
+
+    /* Switching theme mode to Light updates both CUI mode/palette and terminal scheme. */
+    chrome_set_theme_mode(&chrome, ui, APP_THEME_LIGHT);
+    CHECK(chrome.settings.appearance.theme_mode == APP_THEME_LIGHT);
+    CHECK(strcmp(chrome.settings.terminal.scheme, "one-light") == 0);
+    CHECK(cui_get_theme_mode(ui) == CUI_THEME_LIGHT);
+    bg = cui_color_of(ui, CUI_COLOR_BACKGROUND);
+    CHECK(bg.r == 0xf9 && bg.g == 0xf9 && bg.b == 0xf9);
+
+    /* Switching back to Dark restores the previous dark scheme (dracula). */
+    chrome_set_theme_mode(&chrome, ui, APP_THEME_DARK);
+    CHECK(chrome.settings.appearance.theme_mode == APP_THEME_DARK);
+    CHECK(strcmp(chrome.settings.terminal.scheme, "dracula") == 0);
+    CHECK(cui_get_theme_mode(ui) == CUI_THEME_DARK);
+    bg = cui_color_of(ui, CUI_COLOR_BACKGROUND);
+    CHECK(bg.r == 0x28 && bg.g == 0x2a && bg.b == 0x36);
+
+    /* Selecting a light scheme directly switches app theme mode to Light. */
+    chrome_set_scheme(&chrome, ui, "one-light");
+    CHECK(chrome.settings.appearance.theme_mode == APP_THEME_LIGHT);
+    CHECK(cui_get_theme_mode(ui) == CUI_THEME_LIGHT);
+
+    cui_destroy(ui);
+    app_chrome_shutdown(&chrome);
+    cleanup_test_dir(dir, path);
+}
+
 int main(void) {
     test_registration_and_trigger();
     test_deferred_keybindings_persistence_and_reset();
@@ -822,6 +870,7 @@ int main(void) {
     test_palette_shortcut_no_input_leak();
     test_palette_section_title_search();
     test_settings_dir_rejects_file_and_env_path();
+    test_theme_sync_across_window_and_terminal();
     if (failures > 0) {
         fprintf(stderr, "%d test(s) failed.\n", failures);
         return 1;

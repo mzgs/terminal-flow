@@ -143,6 +143,7 @@ typedef struct {
     bool env_theme_override;
     bool env_accent_override;
     bool env_screenshot_mode;
+    char last_dark_scheme[32];
 #ifdef __APPLE__
     int pending_action;
     cui_key pending_edit_key;

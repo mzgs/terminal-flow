@@ -433,6 +433,23 @@ void app_window_set_dark(void *native_window, const char *backend, bool dark) {
     }
 }
 
+void app_window_set_bg(void *native_window, const char *backend, uint8_t r, uint8_t g, uint8_t b) {
+    if (!native_window || !backend || strcmp(backend, "cocoa") != 0) return;
+    static void *last_win = NULL;
+    static uint32_t last_rgb = 0xffffffffu;
+    uint32_t rgb = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+    if (native_window == last_win && rgb == last_rgb) return;
+    @autoreleasepool {
+        NSWindow *win = (__bridge NSWindow *)native_window;
+        win.backgroundColor = [NSColor colorWithSRGBRed:r / 255.0
+                                                  green:g / 255.0
+                                                   blue:b / 255.0
+                                                  alpha:1.0];
+    }
+    last_win = native_window;
+    last_rgb = rgb;
+}
+
 static void macos_set_err(char *err, size_t err_cap, const char *msg) {
     if (!err || err_cap == 0) return;
     snprintf(err, err_cap, "%s", msg ? msg : "Unknown error.");
@@ -997,6 +1014,9 @@ bool app_native_file_dialog(app_file_dialog_kind kind, const char *title,
             panel = op;
         }
         if (!panel) return false;
+        if (@available(macOS 10.14, *)) {
+            if (NSApp.mainWindow.appearance) panel.appearance = NSApp.mainWindow.appearance;
+        }
 
         if (title && title[0]) {
             NSString *t = [NSString stringWithUTF8String:title];

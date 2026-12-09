@@ -14,6 +14,8 @@ app_settings chrome_default_settings(void);
 void chrome_reset_settings(app_chrome *chrome);
 void chrome_apply_appearance(app_chrome *chrome, cui_ctx *ui);
 void chrome_reload_appearance(app_chrome *chrome, cui_ctx *ui);
+void chrome_set_theme_mode(app_chrome *chrome, cui_ctx *ui, app_theme_mode mode);
+void chrome_set_scheme(app_chrome *chrome, cui_ctx *ui, const char *scheme_id);
 bool chrome_save_settings(app_chrome *chrome, cui_ctx *ui);
 void chrome_open_settings_folder(app_chrome *chrome, cui_ctx *ui);
 void chrome_open_log_file(app_chrome *chrome, cui_ctx *ui);

@@ -31,7 +31,6 @@ static bool allow_app_quit(void *user) {
 static void act_close_tab(cui_ctx *ui, void *user) {
     (void)ui;
     app_state *app = user;
-    if (app->ws.tab_count == 1 && !allow_app_quit(app)) return;
     tf_workspace_close_tab(&app->ws, app->ws.active_tab);
 }
 static void act_open_file(cui_ctx *ui, void *user) {

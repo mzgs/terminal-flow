@@ -141,6 +141,30 @@ static void test_appearance(void) {
     CHECK(icon_count == 47 && icons != NULL);
     CHECK(strcmp(tf_ssh_icon_normalize("docker"), "docker") == 0);
     CHECK(strcmp(tf_ssh_icon_normalize("unknown-icon"), "linux") == 0);
+
+    /* Effective scheme resolution & full CUI theme derivation */
+    CHECK(strcmp(tf_effective_scheme("dracula", true)->id, "dracula") == 0);
+    CHECK(strcmp(tf_effective_scheme("dracula", false)->id, "one-light") == 0);
+    CHECK(strcmp(tf_effective_scheme("one-light", false)->id, "one-light") == 0);
+    CHECK(strcmp(tf_effective_scheme("one-light", true)->id, TF_DEFAULT_SCHEME) == 0);
+
+    for (int i = 0; i < n; ++i) {
+        cui_theme t;
+        memset(&t, 0, sizeof t);
+        tf_scheme_apply_to_cui_theme(&t, &list[i], CUI_ACCENT_NEUTRAL);
+        cui_color bg = t.colors[CUI_TOKEN_BACKGROUND];
+        cui_color surf = t.colors[CUI_TOKEN_SURFACE];
+        cui_color raised = t.colors[CUI_TOKEN_SURFACE_RAISED];
+        cui_color fg = t.colors[CUI_TOKEN_FOREGROUND];
+        CHECK(bg.r == ((list[i].background >> 16) & 0xffu) &&
+              bg.g == ((list[i].background >> 8) & 0xffu) &&
+              bg.b == (list[i].background & 0xffu));
+        CHECK(fg.r == ((list[i].foreground >> 16) & 0xffu) &&
+              fg.g == ((list[i].foreground >> 8) & 0xffu) &&
+              fg.b == (list[i].foreground & 0xffu));
+        CHECK(surf.r != bg.r || surf.g != bg.g || surf.b != bg.b);
+        CHECK(raised.r != surf.r || raised.g != surf.g || raised.b != surf.b);
+    }
 }
 
 static void test_settings_and_rust_backup_import(void) {

@@ -209,6 +209,30 @@ void app_window_set_dark(void *native_window, const char *backend, bool dark) {
     last_dark = want;
 }
 
+void app_window_set_bg(void *native_window, const char *backend, uint8_t r, uint8_t g, uint8_t b) {
+    if (!native_window || !backend || strcmp(backend, "win32") != 0) return;
+    static PFN_DwmSetWindowAttribute set_attr = NULL;
+    static bool tried = false;
+    static HWND last_hwnd = NULL;
+    static uint32_t last_col = 0xffffffffu;
+    HWND hwnd = (HWND)native_window;
+    uint32_t col = ((uint32_t)b << 16) | ((uint32_t)g << 8) | (uint32_t)r; /* COLORREF 0x00BBGGRR */
+    if (hwnd == last_hwnd && col == last_col) return;
+    if (!tried) {
+        tried = true;
+        HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+        if (dwm) {
+            set_attr = (PFN_DwmSetWindowAttribute)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+        }
+    }
+    if (set_attr) {
+        COLORREF cr = (COLORREF)col;
+        (void)set_attr(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &cr, sizeof cr);
+    }
+    last_hwnd = hwnd;
+    last_col = col;
+}
+
 void app_platform_shutdown(void) {
     if (g_hook_hwnd && IsWindow(g_hook_hwnd) && g_prev_wndproc) {
         SetWindowLongPtrW(g_hook_hwnd, GWLP_WNDPROC, (LONG_PTR)g_prev_wndproc);

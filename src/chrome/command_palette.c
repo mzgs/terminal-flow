@@ -247,10 +247,7 @@ static void dispatch_builtin(app_chrome *chrome, cui_ctx *ui, int builtin_id) {
             "Theme set to System.", "Theme set to Light.", "Theme set to Dark."
         };
         int idx = builtin_id - BUILTIN_THEME_SYSTEM;
-        chrome->settings.appearance.theme_mode = modes[idx];
-        chrome->env_theme_override = false;
-        chrome->has_cached_system_dark = false;
-        chrome_apply_appearance(chrome, ui);
+        chrome_set_theme_mode(chrome, ui, modes[idx]);
         if (chrome_save_settings(chrome, ui))
             app_chrome_notify(chrome, ui, messages[idx], CUI_TONE_INFO);
         break;

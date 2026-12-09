@@ -992,7 +992,11 @@ void tf_pane_draw(tf_pane *pane, cui_ctx *ui, const app_settings *settings,
         }
     }
 
-    cui_vterm_theme vtheme = tf_appearance_to_vterm_theme(&settings->terminal);
+    tf_terminal_appearance eff_term = settings->terminal;
+    const tf_color_scheme *eff_sc =
+        tf_effective_scheme(eff_term.scheme, cui_get_theme_mode(ui) == CUI_THEME_DARK);
+    snprintf(eff_term.scheme, sizeof eff_term.scheme, "%s", eff_sc->id);
+    cui_vterm_theme vtheme = tf_appearance_to_vterm_theme(&eff_term);
     cui_font font = tf_font_cache_get(fonts, ui, settings->terminal.font_family, settings->terminal.font_weight);
     float font_size = settings->terminal.font_size * pane->font_scale;
 
@@ -1129,15 +1133,13 @@ void tf_pane_draw(tf_pane *pane, cui_ctx *ui, const app_settings *settings,
         if (mx < 4.0f) mx = 4.0f;
         if (my < 4.0f) my = 4.0f;
 
-        cui_color bg_c = cui_color_of(ui, CUI_COLOR_BACKGROUND);
-        bool dark = ((int)bg_c.r + (int)bg_c.g + (int)bg_c.b) < 384;
-        cui_color menu_bg   = dark ? (cui_color){ 0x0d, 0x10, 0x15, 255 } : CUI_COLOR_SURFACE_RAISED;
-        cui_color menu_bdr  = dark ? (cui_color){ 0x70, 0x96, 0xbd, 0x38 } : CUI_COLOR_BORDER;
-        cui_color hover_bg  = dark ? (cui_color){ 0xff, 0xff, 0xff, 0x14 }
-                                   : cui_alpha(cui_color_of(ui, CUI_COLOR_FOREGROUND), 0.06f);
-        cui_color fg        = dark ? (cui_color){ 0xee, 0xf4, 0xff, 255 } : CUI_COLOR_FOREGROUND;
-        cui_color fg_dis    = dark ? (cui_color){ 0x64, 0x74, 0x8b, 255 } : CUI_COLOR_TEXT_MUTED;
-        cui_color sep_col   = dark ? (cui_color){ 0xff, 0xff, 0xff, 0x16 } : CUI_COLOR_BORDER;
+        bool dark = (cui_get_theme_mode(ui) == CUI_THEME_DARK);
+        cui_color menu_bg   = CUI_COLOR_SURFACE_RAISED;
+        cui_color menu_bdr  = CUI_COLOR_BORDER;
+        cui_color hover_bg  = cui_alpha(cui_color_of(ui, CUI_COLOR_FOREGROUND), dark ? 0.10f : 0.06f);
+        cui_color fg        = CUI_COLOR_FOREGROUND;
+        cui_color fg_dis    = CUI_COLOR_TEXT_MUTED;
+        cui_color sep_col   = CUI_COLOR_BORDER;
         bool left_click = !ctx_opened_now && cui_mouse_clicked(ui, CUI_MOUSE_LEFT);
 
         bool close_now = false;

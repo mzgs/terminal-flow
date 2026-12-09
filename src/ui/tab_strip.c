@@ -6,8 +6,7 @@
 #include <string.h>
 
 static bool is_dark_theme(cui_ctx *ui) {
-    cui_color bg = cui_color_of(ui, CUI_COLOR_BACKGROUND);
-    return ((int)bg.r + (int)bg.g + (int)bg.b) < 384;
+    return cui_get_theme_mode(ui) == CUI_THEME_DARK;
 }
 
 static bool pt_in_rect(cui_vec2 p, cui_rect r) {
@@ -16,27 +15,18 @@ static bool pt_in_rect(cui_vec2 p, cui_rect r) {
            p.y >= r.y && p.y <= r.y + r.h;
 }
 
-static cui_color status_dot_color(tf_pane_status st, bool dark) {
-    if (!dark) {
-        switch (st) {
-        case TF_PANE_READY:        return CUI_COLOR_SUCCESS;
-        case TF_PANE_CONNECTING:
-        case TF_PANE_RECONNECTING: return CUI_COLOR_WARNING;
-        case TF_PANE_CLOSED:
-        default:                   return CUI_COLOR_DANGER;
-        }
-    }
+static cui_color status_dot_color(tf_pane_status st) {
     switch (st) {
-    case TF_PANE_READY:        return (cui_color){ 0x7b, 0xf2, 0xb0, 255 };
+    case TF_PANE_READY:        return CUI_COLOR_SUCCESS;
     case TF_PANE_CONNECTING:
-    case TF_PANE_RECONNECTING: return (cui_color){ 0xff, 0xd4, 0x79, 255 };
+    case TF_PANE_RECONNECTING: return CUI_COLOR_WARNING;
     case TF_PANE_CLOSED:
-    default:                   return (cui_color){ 0xff, 0x8d, 0x89, 255 };
+    default:                   return CUI_COLOR_DANGER;
     }
 }
 
 static bool toolbar_icon_btn(cui_ctx *ui, const char *id, const char *icon, const char *tooltip,
-                             bool dark, cui_color bg, cui_color border, cui_color fg) {
+                             cui_color bg, cui_color border, cui_color fg) {
     cui_push_id(ui, id);
     cui_box_begin(ui, &(cui_box){
         .dir = CUI_ROW,
@@ -52,7 +42,7 @@ static bool toolbar_icon_btn(cui_ctx *ui, const char *id, const char *icon, cons
     bool clicked = cui_icon_button(ui, icon,
                                    .variant = CUI_BUTTON_GHOST,
                                    .size = CUI_SIZE_SM,
-                                   .color = dark ? fg : (cui_color){0},
+                                   .color = fg,
                                    .tooltip = tooltip);
     cui_box_end(ui);
     cui_pop_id(ui);
@@ -88,15 +78,16 @@ void tf_tab_strip_draw(tf_workspace *ws, cui_ctx *ui) {
     if (!ws || !ui) return;
 
     bool dark = is_dark_theme(ui);
-    cui_color bar_bg        = dark ? (cui_color){ 0x08, 0x0c, 0x12, 255 } : CUI_COLOR_SURFACE;
-    cui_color border_col    = dark ? (cui_color){ 0x70, 0x96, 0xbd, 0x38 } : CUI_COLOR_BORDER;
-    cui_color tab_bg_idle   = dark ? (cui_color){ 0xff, 0xff, 0xff, 0x0a } : cui_alpha(cui_color_of(ui, CUI_COLOR_FOREGROUND), 0.04f);
-    cui_color tab_bg_hover  = dark ? (cui_color){ 0xff, 0xff, 0xff, 0x14 } : cui_alpha(cui_color_of(ui, CUI_COLOR_FOREGROUND), 0.08f);
-    cui_color tab_bg_active = dark ? (cui_color){ 0xff, 0xff, 0xff, 0x1a } : CUI_COLOR_SURFACE_RAISED;
-    cui_color tab_bdr_act   = dark ? (cui_color){ 0xff, 0xff, 0xff, 0x38 } : CUI_COLOR_BORDER_STRONG;
-    cui_color fg_active     = dark ? (cui_color){ 0xee, 0xf4, 0xff, 255 } : CUI_COLOR_FOREGROUND;
-    cui_color fg_idle       = dark ? (cui_color){ 0xcf, 0xd9, 0xea, 255 } : CUI_COLOR_TEXT_SECONDARY;
-    cui_color fg_muted      = dark ? (cui_color){ 0x94, 0xa3, 0xb8, 255 } : CUI_COLOR_TEXT_MUTED;
+    cui_color fg_resolved   = cui_color_of(ui, CUI_COLOR_FOREGROUND);
+    cui_color bar_bg        = CUI_COLOR_SURFACE;
+    cui_color border_col    = CUI_COLOR_BORDER;
+    cui_color tab_bg_idle   = cui_alpha(fg_resolved, dark ? 0.05f : 0.04f);
+    cui_color tab_bg_hover  = cui_alpha(fg_resolved, dark ? 0.10f : 0.08f);
+    cui_color tab_bg_active = CUI_COLOR_SURFACE_RAISED;
+    cui_color tab_bdr_act   = CUI_COLOR_BORDER_STRONG;
+    cui_color fg_active     = CUI_COLOR_FOREGROUND;
+    cui_color fg_idle       = CUI_COLOR_TEXT_SECONDARY;
+    cui_color fg_muted      = CUI_COLOR_TEXT_MUTED;
 
     bool mac_traffic_lights = false;
 #ifdef __APPLE__
@@ -244,7 +235,7 @@ void tf_tab_strip_draw(tf_workspace *ws, cui_ctx *ui) {
                 bool is_dragged = (live_dragging && i == ws->drag_tab_idx);
                 char title[128];
                 tf_workspace_tab_title(ws, tab, title, sizeof title);
-                cui_color dot = status_dot_color(tf_pane_get_status(active_p), dark);
+                cui_color dot = status_dot_color(tf_pane_get_status(active_p));
 
                 /* Smoothly collapse the space left behind when a tab to the left closes. */
                 cui_push_id_int(ui, (int)(tab->uid & 0x7fffffffu));
@@ -409,14 +400,14 @@ void tf_tab_strip_draw(tf_workspace *ws, cui_ctx *ui) {
             }
         }
             if (toolbar_icon_btn(ui, "tb-new-tab", CUI_ICON_PLUS, "New tab (Cmd/Ctrl+T)",
-                                 dark, tab_bg_idle, border_col, fg_active)) {
+                                 tab_bg_idle, border_col, fg_active)) {
                 tf_workspace_new_local_tab(ws, NULL, NULL, NULL);
             }
 
             tf_pane *ap = tf_workspace_active_pane(ws);
             const char *folder_tip = (ap && ap->kind == TF_TAB_SSH) ? "SFTP browser" : "Reveal current directory";
             if (toolbar_icon_btn(ui, "tb-folder", CUI_ICON_FOLDER_OPEN, folder_tip,
-                                 dark, tab_bg_idle, border_col, fg_active)) {
+                                 tab_bg_idle, border_col, fg_active)) {
                 if (ap) {
                     if (ap->kind == TF_TAB_SSH) {
                         if (ws->ws_hooks.on_toggle_sftp) ws->ws_hooks.on_toggle_sftp(ws->ws_hook_user, ap);
@@ -429,7 +420,7 @@ void tf_tab_strip_draw(tf_workspace *ws, cui_ctx *ui) {
             }
 
             if (toolbar_icon_btn(ui, "tb-server", CUI_ICON_SERVER, NULL,
-                                 dark, tab_bg_idle, border_col, fg_active)) {
+                                 tab_bg_idle, border_col, fg_active)) {
                 cui_popover_toggle(ui, "tf-server-menu");
             }
             bool close_server_menu = false;
@@ -440,12 +431,11 @@ void tf_tab_strip_draw(tf_workspace *ws, cui_ctx *ui) {
                     .gap = 0.0f,
                 })) {
                 bool menu_click = !cui_is_disabled(ui) && cui_mouse_clicked(ui, CUI_MOUSE_LEFT);
-                cui_color menu_bg   = dark ? (cui_color){ 0x0d, 0x10, 0x15, 255 } : CUI_COLOR_SURFACE_RAISED;
-                cui_color row_hover = dark ? (cui_color){ 0xff, 0xff, 0xff, 0x12 }
-                                           : cui_alpha(cui_color_of(ui, CUI_COLOR_FOREGROUND), 0.06f);
-                cui_color badge_bg  = dark ? (cui_color){ 0x08, 0x0c, 0x12, 255 } : CUI_COLOR_SURFACE;
-                cui_color badge_bdr = dark ? (cui_color){ 0x70, 0x96, 0xbd, 0x6b } : CUI_COLOR_BORDER;
-                cui_color div_col   = dark ? (cui_color){ 0xff, 0xff, 0xff, 0x16 } : CUI_COLOR_BORDER;
+                cui_color menu_bg   = CUI_COLOR_SURFACE_RAISED;
+                cui_color row_hover = cui_alpha(fg_resolved, dark ? 0.09f : 0.06f);
+                cui_color badge_bg  = CUI_COLOR_SURFACE;
+                cui_color badge_bdr = CUI_COLOR_BORDER;
+                cui_color div_col   = CUI_COLOR_BORDER;
 
                 cui_box_begin(ui, &(cui_box){
                     .dir = CUI_COLUMN,
@@ -454,7 +444,7 @@ void tf_tab_strip_draw(tf_workspace *ws, cui_ctx *ui) {
                     .gap = 2.0f,
                     .bg = menu_bg,
                     .border = 1.0f,
-                    .border_color = dark ? border_col : CUI_COLOR_BORDER,
+                    .border_color = CUI_COLOR_BORDER,
                     .radius = 13.0f,
                 });
                     if (menu_action_row(ui, "srv-act-add", CUI_ICON_PLUS_CIRCLE, "Add SSH Server",
@@ -601,8 +591,8 @@ void tf_tab_strip_draw(tf_workspace *ws, cui_ctx *ui) {
                                     ? dtab->panes[dtab->active_pane] : NULL;
             char dtitle[128];
             tf_workspace_tab_title(ws, dtab, dtitle, sizeof dtitle);
-            cui_color ddot = status_dot_color(tf_pane_get_status(dp), dark);
-            cui_color float_bg = dark ? (cui_color){ 0x16, 0x1f, 0x2c, 248 } : CUI_COLOR_SURFACE_RAISED;
+            cui_color ddot = status_dot_color(tf_pane_get_status(dp));
+            cui_color float_bg = cui_alpha(cui_color_of(ui, CUI_COLOR_SURFACE_RAISED), 0.97f);
             float pad_l = drag_x > 0.0f ? drag_x : 0.0f;
 
             cui_box_begin(ui, &(cui_box){

@@ -264,6 +264,14 @@ void app_window_set_dark(void *native_window, const char *backend, bool dark) {
     (void)dark;
 }
 
+void app_window_set_bg(void *native_window, const char *backend, uint8_t r, uint8_t g, uint8_t b) {
+    (void)native_window;
+    (void)backend;
+    (void)r;
+    (void)g;
+    (void)b;
+}
+
 void app_platform_shutdown(void) {
 #ifdef APP_HAVE_X11
     if (g_x11_dpy) {

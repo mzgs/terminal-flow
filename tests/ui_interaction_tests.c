@@ -152,6 +152,21 @@ static void test_tab_clicks_reorder_close_context_menu(void) {
     click_at(ui, &ws, r1_now.x + r1_now.w - 14.0f, r1_now.y + r1_now.h * 0.5f, CUI_MOUSE_LEFT);
     CHECK(ws.tab_count == 1 && !ws.dragging_tab, "clicking Tab X button closes tab without starting drag");
 
+    /* 7b. Closing the last remaining tab replaces it with a fresh tab instead of quitting */
+    step_ws(ui, &ws);
+    uint64_t last_uid = ws.tabs[0].uid;
+    cui_rect r0_last = slot_rect_of(ui, 0);
+    click_at(ui, &ws, r0_last.x + r0_last.w - 14.0f, r0_last.y + r0_last.h * 0.5f, CUI_MOUSE_LEFT);
+    CHECK(ws.tab_count == 1 && ws.active_tab == 0 && ws.tabs[0].uid != last_uid && ws.tabs[0].pane_count == 1,
+          "clicking X on last tab opens a fresh tab instead of quitting");
+
+    /* Closing the sole pane of the last tab also replaces it with a fresh tab */
+    uint64_t uid_before_pane_close = ws.tabs[0].uid;
+    tf_workspace_close_pane(&ws, 0, 0);
+    CHECK(ws.tab_count == 1 && ws.active_tab == 0 && ws.tabs[0].uid != uid_before_pane_close &&
+          ws.tabs[0].pane_count == 1,
+          "closing last pane of last tab opens a fresh tab instead of quitting");
+
     /* 8. Click the '+' toolbar button creates a new tab */
     cui_push_id(ui, "tb-new-tab");
     cui_id plus_id = cui_make_id(ui, CUI_ICON_PLUS);

@@ -332,6 +332,110 @@ void tf_hex_color_format(cui_color c, bool include_alpha, char out[16]) {
     }
 }
 
+const tf_color_scheme *tf_effective_scheme(const char *scheme_id, bool dark_mode) {
+    const tf_color_scheme *sc = tf_scheme_find(scheme_id);
+    if (!sc) sc = &k_schemes[0];
+    if (dark_mode && sc->light) {
+        const tf_color_scheme *def = tf_scheme_find(TF_DEFAULT_SCHEME);
+        return def ? def : &k_schemes[0];
+    }
+    if (!dark_mode && !sc->light) {
+        const tf_color_scheme *lt = tf_scheme_find("one-light");
+        if (lt) return lt;
+    }
+    return sc;
+}
+
+void tf_scheme_apply_to_cui_theme(cui_theme *t, const tf_color_scheme *sc, cui_accent accent) {
+    if (!t || !sc) return;
+    cui_color *c = t->colors;
+    cui_color bg = rgb_u32(sc->background, 255);
+    cui_color fg = rgb_u32(sc->foreground, 255);
+    bool light = sc->light;
+
+    c[CUI_TOKEN_BACKGROUND] = bg;
+    c[CUI_TOKEN_FOREGROUND] = fg;
+
+    if (light) {
+        c[CUI_TOKEN_SURFACE]             = cui_mix(bg, fg, 0.035f);
+        c[CUI_TOKEN_SURFACE_RAISED]      = (cui_color){ 255, 255, 255, 255 };
+        c[CUI_TOKEN_SURFACE_MUTED]       = cui_mix(bg, fg, 0.065f);
+        c[CUI_TOKEN_TEXT_SECONDARY]      = cui_mix(fg, bg, 0.30f);
+        c[CUI_TOKEN_TEXT_MUTED]          = cui_mix(fg, bg, 0.46f);
+        c[CUI_TOKEN_BORDER]              = cui_mix(bg, fg, 0.14f);
+        c[CUI_TOKEN_BORDER_SUBTLE]       = cui_mix(bg, fg, 0.08f);
+        c[CUI_TOKEN_BORDER_STRONG]       = cui_mix(bg, fg, 0.35f);
+        c[CUI_TOKEN_CONTROL_TRACK]       = cui_mix(bg, fg, 0.15f);
+        c[CUI_TOKEN_CONTROL_TRACK_HOVER] = cui_mix(bg, fg, 0.21f);
+        c[CUI_TOKEN_CONTROL_THUMB]       = (cui_color){ 255, 255, 255, 255 };
+        c[CUI_TOKEN_HOVER]               = cui_alpha(fg, 0.06f);
+        c[CUI_TOKEN_ACTIVE]              = cui_alpha(fg, 0.10f);
+        c[CUI_TOKEN_SCRIM]               = (cui_color){ 10, 10, 12, 82 };
+    } else {
+        /* Pure-black schemes (e.g. midnight-blue) step through their dim slate so surfaces separate cleanly. */
+        bool near_black = ((int)bg.r + (int)bg.g + (int)bg.b) < 24;
+        if (near_black) {
+            cui_color tint = rgb_u32(sc->ansi[8], 255);
+            c[CUI_TOKEN_SURFACE]             = cui_mix(bg, tint, 0.24f);
+            c[CUI_TOKEN_SURFACE_RAISED]      = cui_mix(bg, tint, 0.36f);
+            c[CUI_TOKEN_SURFACE_MUTED]       = cui_mix(bg, tint, 0.44f);
+            c[CUI_TOKEN_BORDER]              = cui_mix(bg, tint, 0.56f);
+            c[CUI_TOKEN_BORDER_SUBTLE]       = cui_mix(bg, tint, 0.44f);
+            c[CUI_TOKEN_BORDER_STRONG]       = cui_mix(bg, fg, 0.36f);
+            c[CUI_TOKEN_CONTROL_TRACK]       = cui_mix(bg, tint, 0.58f);
+            c[CUI_TOKEN_CONTROL_TRACK_HOVER] = cui_mix(bg, tint, 0.68f);
+        } else {
+            c[CUI_TOKEN_SURFACE]             = cui_mix(bg, fg, 0.065f);
+            c[CUI_TOKEN_SURFACE_RAISED]      = cui_mix(bg, fg, 0.12f);
+            c[CUI_TOKEN_SURFACE_MUTED]       = cui_mix(bg, fg, 0.16f);
+            c[CUI_TOKEN_BORDER]              = cui_mix(bg, fg, 0.20f);
+            c[CUI_TOKEN_BORDER_SUBTLE]       = cui_mix(bg, fg, 0.12f);
+            c[CUI_TOKEN_BORDER_STRONG]       = cui_mix(bg, fg, 0.40f);
+            c[CUI_TOKEN_CONTROL_TRACK]       = cui_mix(bg, fg, 0.22f);
+            c[CUI_TOKEN_CONTROL_TRACK_HOVER] = cui_mix(bg, fg, 0.30f);
+        }
+        c[CUI_TOKEN_TEXT_SECONDARY]      = cui_mix(fg, bg, 0.22f);
+        c[CUI_TOKEN_TEXT_MUTED]          = cui_mix(fg, bg, 0.34f);
+        c[CUI_TOKEN_CONTROL_THUMB]       = fg;
+        c[CUI_TOKEN_HOVER]               = cui_alpha(fg, 0.07f);
+        c[CUI_TOKEN_ACTIVE]              = cui_alpha(fg, 0.12f);
+        c[CUI_TOKEN_SCRIM]               = (cui_color){ 0, 0, 0, 145 };
+    }
+
+    c[CUI_TOKEN_DANGER]  = rgb_u32(sc->ansi[1], 255);
+    c[CUI_TOKEN_SUCCESS] = rgb_u32(sc->ansi[2], 255);
+    c[CUI_TOKEN_WARNING] = rgb_u32(sc->ansi[3], 255);
+    c[CUI_TOKEN_INFO]    = rgb_u32(sc->ansi[4], 255);
+
+    t->tone_rose   = c[CUI_TOKEN_DANGER];
+    t->tone_green  = c[CUI_TOKEN_SUCCESS];
+    t->tone_amber  = c[CUI_TOKEN_WARNING];
+    t->tone_sky    = c[CUI_TOKEN_INFO];
+    t->tone_violet = rgb_u32(sc->ansi[5], 255);
+    t->tone_teal   = rgb_u32(sc->ansi[6], 255);
+    t->tone_orchid = rgb_u32(sc->ansi[13], 255);
+
+    c[CUI_TOKEN_SERIES_1] = rgb_u32(sc->ansi[4], 255);
+    c[CUI_TOKEN_SERIES_2] = rgb_u32(sc->ansi[3], 255);
+    c[CUI_TOKEN_SERIES_3] = rgb_u32(sc->ansi[2], 255);
+    c[CUI_TOKEN_SERIES_4] = rgb_u32(sc->ansi[5], 255);
+    c[CUI_TOKEN_SERIES_5] = rgb_u32(sc->ansi[6], 255);
+    c[CUI_TOKEN_SERIES_6] = rgb_u32(sc->ansi[1], 255);
+
+    if (accent == CUI_ACCENT_NEUTRAL) {
+        c[CUI_TOKEN_ACCENT]            = cui_mix(fg, bg, light ? 0.14f : 0.12f);
+        c[CUI_TOKEN_ACCENT_STRONG]     = fg;
+        c[CUI_TOKEN_ACCENT_SUBTLE]     = cui_alpha(fg, light ? 0.10f : 0.14f);
+        c[CUI_TOKEN_ACCENT_FOREGROUND] = bg;
+        c[CUI_TOKEN_CONTROL_ON]        = cui_mix(fg, bg, light ? 0.08f : 0.06f);
+        c[CUI_TOKEN_CONTROL_GLYPH]     = bg;
+        c[CUI_TOKEN_CONTROL_THUMB_ON]  = bg;
+        c[CUI_TOKEN_FOCUS_RING]        = cui_alpha(rgb_u32(sc->ansi[4], 255), 0.85f);
+    } else {
+        c[CUI_TOKEN_FOCUS_RING] = cui_mix(c[CUI_TOKEN_ACCENT], bg, light ? 0.45f : 0.35f);
+    }
+}
+
 cui_vterm_theme tf_appearance_to_vterm_theme(const tf_terminal_appearance *a) {
     const tf_color_scheme *sc = (a ? tf_scheme_find(a->scheme) : NULL);
     if (!sc) sc = &k_schemes[0];

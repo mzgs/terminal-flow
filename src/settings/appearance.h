@@ -89,6 +89,12 @@ cui_vterm_cursor_style tf_cursor_to_vterm(tf_cursor_shape shape);
 bool tf_hex_color_parse(const char *hex, cui_color *out);
 void tf_hex_color_format(cui_color c, bool include_alpha, char out[16]);
 
+/* Resolves the effective scheme matching the current light/dark mode. */
+const tf_color_scheme *tf_effective_scheme(const char *scheme_id, bool dark_mode);
+
+/* Applies a color scheme's palette to all CUI theme tokens (surfaces, text, borders, tones). */
+void tf_scheme_apply_to_cui_theme(cui_theme *t, const tf_color_scheme *sc, cui_accent accent);
+
 /* Builds a cui_vterm_theme from tf_terminal_appearance. */
 cui_vterm_theme tf_appearance_to_vterm_theme(const tf_terminal_appearance *a);
 

@@ -333,12 +333,23 @@ void chrome_apply_appearance(app_chrome *chrome, cui_ctx *ui) {
         cui_theme_mode target = resolve_theme_mode(chrome, ui, chrome->settings.appearance.theme_mode, CUI_THEME_LIGHT);
         cui_set_theme(ui, target);
     }
-    if (cui_app_ui(NULL) == ui) {
-        app_window_set_dark(cui_app_native_window(NULL), cui_app_backend(NULL),
-                            cui_get_theme_mode(ui) == CUI_THEME_DARK);
-    }
     if (!chrome->env_accent_override) {
         cui_set_accent(ui, chrome->settings.appearance.accent);
+    }
+    bool dark = (cui_get_theme_mode(ui) == CUI_THEME_DARK);
+    const tf_color_scheme *cur = tf_scheme_find(chrome->settings.terminal.scheme);
+    if (cur && !cur->light && !chrome->last_dark_scheme[0]) {
+        snprintf(chrome->last_dark_scheme, sizeof chrome->last_dark_scheme, "%s", cur->id);
+    }
+    const tf_color_scheme *sc = tf_effective_scheme(chrome->settings.terminal.scheme, dark);
+    tf_scheme_apply_to_cui_theme(cui_theme_get(ui), sc, cui_get_accent(ui));
+
+    if (cui_app_ui(NULL) == ui) {
+        void *native = cui_app_native_window(NULL);
+        const char *backend = cui_app_backend(NULL);
+        app_window_set_dark(native, backend, dark);
+        cui_color chrome_bg = cui_color_of(ui, CUI_COLOR_SURFACE);
+        app_window_set_bg(native, backend, chrome_bg.r, chrome_bg.g, chrome_bg.b);
     }
     float scale = chrome->settings.appearance.font_scale;
     if (scale < FONT_SCALE_MIN || scale > FONT_SCALE_MAX || !isfinite(scale)) scale = 1.0f;
@@ -348,6 +359,42 @@ void chrome_apply_appearance(app_chrome *chrome, cui_ctx *ui) {
         cui_set_reduced_motion(ui, chrome->settings.appearance.reduced_motion);
         chrome->appearance_force_motion = false;
     }
+}
+
+void chrome_set_theme_mode(app_chrome *chrome, cui_ctx *ui, app_theme_mode mode) {
+    if (!chrome) return;
+    chrome->settings.appearance.theme_mode = mode;
+    chrome->env_theme_override = false;
+    chrome->has_cached_system_dark = false;
+
+    const tf_color_scheme *cur = tf_scheme_find(chrome->settings.terminal.scheme);
+    if (mode == APP_THEME_LIGHT) {
+        if (cur && !cur->light) {
+            snprintf(chrome->last_dark_scheme, sizeof chrome->last_dark_scheme, "%s", cur->id);
+            snprintf(chrome->settings.terminal.scheme, sizeof chrome->settings.terminal.scheme, "%s", "one-light");
+        }
+    } else if (mode == APP_THEME_DARK) {
+        if (!cur || cur->light) {
+            const char *dark_id = (chrome->last_dark_scheme[0] && tf_scheme_find(chrome->last_dark_scheme))
+                                      ? chrome->last_dark_scheme : TF_DEFAULT_SCHEME;
+            snprintf(chrome->settings.terminal.scheme, sizeof chrome->settings.terminal.scheme, "%s", dark_id);
+        }
+    }
+    if (ui) chrome_apply_appearance(chrome, ui);
+}
+
+void chrome_set_scheme(app_chrome *chrome, cui_ctx *ui, const char *scheme_id) {
+    if (!chrome || !scheme_id) return;
+    const tf_color_scheme *sc = tf_scheme_find(scheme_id);
+    if (!sc) return;
+    snprintf(chrome->settings.terminal.scheme, sizeof chrome->settings.terminal.scheme, "%s", sc->id);
+    if (!sc->light) {
+        snprintf(chrome->last_dark_scheme, sizeof chrome->last_dark_scheme, "%s", sc->id);
+    }
+    chrome->settings.appearance.theme_mode = sc->light ? APP_THEME_LIGHT : APP_THEME_DARK;
+    chrome->env_theme_override = false;
+    chrome->has_cached_system_dark = false;
+    if (ui) chrome_apply_appearance(chrome, ui);
 }
 
 void chrome_reload_appearance(app_chrome *chrome, cui_ctx *ui) {

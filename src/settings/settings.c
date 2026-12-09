@@ -1004,11 +1004,14 @@ static bool load_settings_internal(app_settings *settings, const char *override,
             set_err(err, err_cap, "Invalid font_size in settings");
         }
     }
+    bool scheme_loaded = false;
+    bool theme_loaded = false;
     if (!strict_fail && (text = json_cstr(yyjson_obj_get(root, "scheme"), &len)) != NULL &&
         len < sizeof loaded.terminal.scheme) {
         if (tf_scheme_find(text)) {
             memcpy(loaded.terminal.scheme, text, len + 1);
             applied = true;
+            scheme_loaded = true;
         } else {
             strict_fail = true;
             set_err(err, err_cap, "Unknown color scheme in settings");
@@ -1112,8 +1115,10 @@ static bool load_settings_internal(app_settings *settings, const char *override,
     /* App chrome sections (c-terminal native). */
     yyjson_val *appearance = yyjson_obj_get(root, "appearance");
     if (!strict_fail && yyjson_is_obj(appearance)) {
-        if (parse_theme_mode(yyjson_obj_get(appearance, "theme"), &loaded.appearance.theme_mode))
+        if (parse_theme_mode(yyjson_obj_get(appearance, "theme"), &loaded.appearance.theme_mode)) {
             applied = true;
+            theme_loaded = true;
+        }
         if (parse_accent(yyjson_obj_get(appearance, "accent"), &loaded.appearance.accent))
             applied = true;
         double scale = json_number(yyjson_obj_get(appearance, "font_scale"));
@@ -1128,6 +1133,10 @@ static bool load_settings_internal(app_settings *settings, const char *override,
             loaded.appearance.reduced_motion = yyjson_get_bool(reduced);
             applied = true;
         }
+    }
+    if (!strict_fail && scheme_loaded && !theme_loaded) {
+        const tf_color_scheme *sc = tf_scheme_find(loaded.terminal.scheme);
+        if (sc) loaded.appearance.theme_mode = sc->light ? APP_THEME_LIGHT : APP_THEME_DARK;
     }
 
     yyjson_val *window = yyjson_obj_get(root, "window");

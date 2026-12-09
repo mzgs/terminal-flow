@@ -183,7 +183,8 @@ static bool draw_appearance_section(app_chrome *chrome, cui_ctx *ui, bool compac
 
     bool changed = false;
     tf_terminal_appearance *ta = &chrome->settings.terminal;
-    const tf_color_scheme *cur_scheme = tf_scheme_find(ta->scheme);
+    const tf_color_scheme *cur_scheme =
+        tf_effective_scheme(ta->scheme, cui_get_theme_mode(ui) == CUI_THEME_DARK);
 
     /* Terminal Typography */
     cui_text(ui, "Terminal Typography", .font = CUI_FONT_MEDIUM, .color = CUI_COLOR_TEXT_SECONDARY);
@@ -224,7 +225,9 @@ static bool draw_appearance_section(app_chrome *chrome, cui_ctx *ui, bool compac
     cui_box_end(ui);
 
     /* Live Terminal Preview Card */
-    cui_vterm_theme vt = tf_appearance_to_vterm_theme(ta);
+    tf_terminal_appearance preview_ta = *ta;
+    snprintf(preview_ta.scheme, sizeof preview_ta.scheme, "%s", cur_scheme->id);
+    cui_vterm_theme vt = tf_appearance_to_vterm_theme(&preview_ta);
     cui_box_begin(ui, &(cui_box){
         .dir = CUI_COLUMN,
         .width = CUI_FILL,
@@ -314,6 +317,7 @@ static bool draw_appearance_section(app_chrome *chrome, cui_ctx *ui, bool compac
         if (cui_button(ui, "Reset appearance", .variant = CUI_BUTTON_GHOST,
                        .size = CUI_SIZE_SM, .icon = CUI_ICON_ROTATE_CCW)) {
             tf_terminal_appearance_defaults(ta);
+            chrome_set_scheme(chrome, ui, ta->scheme);
             changed = true;
         }
     }
@@ -327,7 +331,7 @@ static bool draw_appearance_section(app_chrome *chrome, cui_ctx *ui, bool compac
                 int idx = row + col;
                 if (idx >= scount) break;
                 const tf_color_scheme *sc = &schemes[idx];
-                bool active = strcmp(ta->scheme, sc->id) == 0;
+                bool active = strcmp(cur_scheme->id, sc->id) == 0;
                 cui_push_id_int(ui, idx);
                 bool clicked = cui_card_begin(ui, &(cui_card_opts){
                     .id = sc->id,
@@ -371,7 +375,7 @@ static bool draw_appearance_section(app_chrome *chrome, cui_ctx *ui, bool compac
                 }
                 cui_card_end(ui);
                 if (clicked && !active) {
-                    snprintf(ta->scheme, sizeof ta->scheme, "%s", sc->id);
+                    chrome_set_scheme(chrome, ui, sc->id);
                     changed = true;
                 }
                 cui_pop_id(ui);
@@ -391,10 +395,7 @@ static bool draw_appearance_section(app_chrome *chrome, cui_ctx *ui, bool compac
         : cui_segmented(ui, "theme-mode", theme_labels, APP_THEME_COUNT, &mode,
                         .icons = chrome_theme_icons);
     if (theme_changed) {
-        chrome->settings.appearance.theme_mode = (app_theme_mode)mode;
-        chrome->env_theme_override = false;
-        chrome->has_cached_system_dark = false;
-        chrome_apply_appearance(chrome, ui);
+        chrome_set_theme_mode(chrome, ui, (app_theme_mode)mode);
         changed = true;
     }
     cui_box_end(ui);

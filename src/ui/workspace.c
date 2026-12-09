@@ -272,10 +272,15 @@ void tf_workspace_close_tab(tf_workspace *ws, int tab_idx) {
     if (!ws || tab_idx < 0 || tab_idx >= ws->tab_count) return;
     if (ws->dragging_tab) ws->dragging_tab = false;
 
-    /* Closing the last tab flushes session and quits the app. */
+    /* Closing the last tab replaces it with a fresh local tab instead of quitting. */
     if (ws->tab_count == 1) {
-        tf_workspace_flush_session(ws);
-        cui_app_quit(NULL);
+        if (tf_workspace_new_local_tab(ws, NULL, NULL, NULL) < 0) return;
+        tf_tab *old = &ws->tabs[0];
+        for (int i = 0; i < old->pane_count; ++i) tf_pane_destroy(old->panes[i]);
+        ws->tabs[0] = ws->tabs[1];
+        ws->tab_count = 1;
+        ws->active_tab = 0;
+        ws->focus_active_pane = true;
         return;
     }
 

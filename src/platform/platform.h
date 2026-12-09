@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 enum {
     APP_WINDOW_POS_MIN = -32768,
@@ -26,6 +27,7 @@ bool app_window_set_pos(void *native_window, const char *backend, int x, int y);
 void app_window_center(void *native_window, const char *backend, int width, int height);
 void app_window_apply_metadata(void *native_window, const char *backend);
 void app_window_set_dark(void *native_window, const char *backend, bool dark);
+void app_window_set_bg(void *native_window, const char *backend, uint8_t r, uint8_t g, uint8_t b);
 void app_platform_shutdown(void);
 
 typedef struct {
