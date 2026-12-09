@@ -139,10 +139,9 @@ URL parameters are `cwd`, `title`, and `command`. Percent-encode parameter value
 
 ## Build and run locally
 
-Requires Git, CMake **3.14 or newer**, a C99 compiler, and `libvterm`:
+Requires Git, CMake **3.14 or newer**, and a C99 compiler (`libvterm` is bundled inside `cui::vterm`):
 
-- **macOS:** `brew install libvterm`
-- **Debian / Ubuntu:** `sudo apt-get install libx11-dev libvterm-dev`
+- **Debian / Ubuntu:** `sudo apt-get install libx11-dev`
 
 On macOS, build and launch the app bundle from the repository root:
 
