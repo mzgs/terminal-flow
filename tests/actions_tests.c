@@ -649,6 +649,118 @@ static void test_palette_shortcut_no_input_leak(void) {
     cleanup_test_dir(dir, path);
 }
 
+static void quick_cmd_provider(app_palette_builder *builder, void *user) {
+    test_state *st = user;
+    CHECK(app_palette_add(builder, &(app_palette_command){
+        .title = "Deploy prod",
+        .icon = CUI_ICON_PLAY,
+        .group = "Quick Commands",
+        .on_trigger = on_save,
+        .user = st,
+    }));
+    CHECK(app_palette_add(builder, &(app_palette_command){
+        .title = "Restart nginx",
+        .icon = CUI_ICON_PLAY,
+        .group = "Quick Commands",
+        .on_trigger = on_find,
+        .user = st,
+    }));
+}
+
+static void step_chrome_frame(app_chrome *chrome, cui_ctx *ui) {
+    cui_begin_frame(ui, 1.0f / 60.0f);
+    app_chrome_begin_frame(chrome, ui);
+    app_chrome_end_frame(chrome, ui);
+    cui_end_frame(ui);
+}
+
+static void test_palette_section_title_search(void) {
+    char dir[1024], path[1088];
+    temp_settings_path("palette_section", dir, sizeof dir, path, sizeof path);
+
+    app_chrome chrome;
+    init_test_chrome(&chrome, path);
+
+    test_state st = { 0 };
+    CHECK(app_chrome_register_action(&chrome, &(app_action_desc){
+        .id = "unrelated",
+        .title = "Unrelated Action",
+        .group = "Actions",
+        .on_trigger = on_custom,
+        .user = &st,
+    }));
+    app_chrome_set_palette_provider(&chrome, quick_cmd_provider, &st);
+
+    cui_ctx *ui = cui_create(NULL);
+    CHECK(ui != NULL);
+    cui_set_viewport(ui, 800, 600, 1.0f);
+    cui_set_reduced_motion(ui, true);
+
+    /* 1. Typing "quick" shows all Quick Commands; Enter runs the first ("Deploy prod"). */
+    chrome.palette_open = true;
+    step_chrome_frame(&chrome, ui);
+    cui_input_text(ui, "quick");
+    step_chrome_frame(&chrome, ui);
+    cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+    step_chrome_frame(&chrome, ui);
+    cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+    CHECK(!chrome.palette_open);
+    CHECK(st.save_calls == 1);
+    CHECK(st.find_calls == 0);
+    CHECK(st.custom_calls == 0);
+
+    /* 2. Typing "quick" + Down + Enter runs the second Quick Command ("Restart nginx"). */
+    chrome.palette_open = true;
+    step_chrome_frame(&chrome, ui);
+    cui_input_text(ui, "quick");
+    step_chrome_frame(&chrome, ui);
+    cui_input_key(ui, CUI_KEY_DOWN, true, 0);
+    step_chrome_frame(&chrome, ui);
+    cui_input_key(ui, CUI_KEY_DOWN, false, 0);
+    cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+    step_chrome_frame(&chrome, ui);
+    cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+    CHECK(!chrome.palette_open);
+    CHECK(st.find_calls == 1);
+
+    /* 3. Typing "quick restart" narrows across section title + command title. */
+    chrome.palette_open = true;
+    step_chrome_frame(&chrome, ui);
+    cui_input_text(ui, "quick restart");
+    step_chrome_frame(&chrome, ui);
+    cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+    step_chrome_frame(&chrome, ui);
+    cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+    CHECK(!chrome.palette_open);
+    CHECK(st.find_calls == 2);
+
+    /* 4. Typing "appearance" ranks title match ("Appearance Settings") ahead of section matches. */
+    chrome.palette_open = true;
+    step_chrome_frame(&chrome, ui);
+    cui_input_text(ui, "appearance");
+    step_chrome_frame(&chrome, ui);
+    cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+    step_chrome_frame(&chrome, ui);
+    cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+    CHECK(!chrome.palette_open);
+    CHECK(chrome.settings_open && chrome.settings_section == SETTINGS_SECTION_APPEARANCE);
+    chrome.settings_open = false;
+
+    /* 5. Single Esc closes palette even while the search field is focused and non-empty. */
+    chrome.palette_open = true;
+    step_chrome_frame(&chrome, ui);
+    cui_input_text(ui, "quick");
+    step_chrome_frame(&chrome, ui);
+    cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
+    step_chrome_frame(&chrome, ui);
+    cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
+    CHECK(!chrome.palette_open);
+
+    cui_destroy(ui);
+    app_chrome_shutdown(&chrome);
+    cleanup_test_dir(dir, path);
+}
+
 static void test_settings_dir_rejects_file_and_env_path(void) {
     char dir[1024], path[1088];
     temp_settings_path("dircheck", dir, sizeof dir, path, sizeof path);
@@ -708,6 +820,7 @@ int main(void) {
     test_palette_provider_and_group_coalescing();
     test_shortcuts_and_text_focus();
     test_palette_shortcut_no_input_leak();
+    test_palette_section_title_search();
     test_settings_dir_rejects_file_and_env_path();
     if (failures > 0) {
         fprintf(stderr, "%d test(s) failed.\n", failures);
