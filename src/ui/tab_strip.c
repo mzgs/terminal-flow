@@ -209,6 +209,15 @@ void tf_tab_strip_draw(tf_workspace *ws, cui_ctx *ui) {
             if (drag_x > max_x) drag_x = max_x;
         }
 
+        /* Map vertical mouse wheel over the tab strip to horizontal scroll (CUI only maps Shift+wheel). */
+        cui_vec2 wheel = cui_scroll_delta(ui);
+        bool mapped_wheel = !ui_blocked && strip_rect.w > 0.0f && pt_in_rect(mp, strip_rect) &&
+                            wheel.y != 0.0f && fabsf(wheel.y) > fabsf(wheel.x);
+        if (mapped_wheel) {
+            cui_scroll_consume(ui);
+            cui_input_scroll(ui, wheel.y, 0.0f);
+        }
+
         /* shortcut: CUI_SCROLL has no no_scrollbar option; 54px height pushes the 6px bar + 14px hit zone past the 36px clip. */
         cui_scroll_begin(ui, &(cui_scroll_opts){
             .id = "tf-tab-scroll",
@@ -218,9 +227,17 @@ void tf_tab_strip_draw(tf_workspace *ws, cui_ctx *ui) {
             .fade_edges = true,
             .fade_color = bar_bg,
         });
-        cui_row(ui, .height = CUI_PX(36), .gap = 8, .align = CUI_ALIGN_CENTER) {
+        if (mapped_wheel) {
+            cui_vec2 rem = cui_scroll_delta(ui);
+            if (rem.x != 0.0f || rem.y != 0.0f) {
+                /* Higher layer (e.g. overlapping popover) owns scroll_target; restore original delta. */
+                cui_scroll_consume(ui);
+                cui_input_scroll(ui, wheel.x, wheel.y);
+            }
+        }
+        cui_row(ui, .height = CUI_PX(36), .gap = 0, .align = CUI_ALIGN_CENTER) {
             for (int i = 0; i < ws->tab_count; ++i) {
-                const tf_tab *tab = &ws->tabs[i];
+                tf_tab *tab = &ws->tabs[i];
                 const tf_pane *active_p = (tab->active_pane >= 0 && tab->active_pane < tab->pane_count)
                                               ? tab->panes[tab->active_pane] : NULL;
                 bool is_active = (i == ws->active_tab);
@@ -229,13 +246,24 @@ void tf_tab_strip_draw(tf_workspace *ws, cui_ctx *ui) {
                 tf_workspace_tab_title(ws, tab, title, sizeof title);
                 cui_color dot = status_dot_color(tf_pane_get_status(active_p), dark);
 
+                /* Smoothly collapse the space left behind when a tab to the left closes. */
+                cui_push_id_int(ui, (int)(tab->uid & 0x7fffffffu));
+                cui_id shift_id = cui_make_id(ui, "tab-close-shift");
+                cui_pop_id(ui);
+                float shift_anim = cui_animate_spring(ui, shift_id, tab->close_shift_target, 0.24f, 0.0f);
+                float shift_rem = tab->close_shift_target - shift_anim;
+                if (shift_rem < 0.0f) shift_rem = 0.0f;
+                tab->close_shift_cur = shift_rem;
+                float lead = (i > 0 ? (float)TF_TAB_SLOT_GAP : 0.0f) + shift_rem;
+                if (lead > 0.0f) cui_gap(ui, lead);
+
                 /* Slot-keyed wrapper keeps slot geometry stable across swaps so drag-reorder never ping-pongs. */
                 char slot_name[32];
                 snprintf(slot_name, sizeof slot_name, "tab-slot-%d", i);
                 cui_id slot_id = cui_box_begin(ui, &(cui_box){
                     .id = slot_name,
                     .dir = CUI_ROW,
-                    .width = CUI_PX(192),
+                    .width = CUI_PX(TF_TAB_SLOT_W),
                     .height = CUI_PX(32),
                 });
                 cui_rect slot_rect = cui_get_rect(ui, slot_id);

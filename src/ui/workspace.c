@@ -280,9 +280,14 @@ void tf_workspace_close_tab(tf_workspace *ws, int tab_idx) {
     }
 
     tf_tab *t = &ws->tabs[tab_idx];
+    float carry_shift = t->close_shift_cur + (float)(TF_TAB_SLOT_W + TF_TAB_SLOT_GAP);
     for (int i = 0; i < t->pane_count; ++i) tf_pane_destroy(t->panes[i]);
     for (int i = tab_idx; i + 1 < ws->tab_count; ++i) ws->tabs[i] = ws->tabs[i + 1];
     ws->tab_count--;
+    if (tab_idx < ws->tab_count) {
+        ws->tabs[tab_idx].close_shift_target += carry_shift;
+        ws->tabs[tab_idx].close_shift_cur += carry_shift;
+    }
 
     if (ws->active_tab == tab_idx) {
         if (ws->active_tab >= ws->tab_count) ws->active_tab = ws->tab_count - 1;

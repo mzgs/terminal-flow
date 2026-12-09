@@ -10,7 +10,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { TF_MAX_PANES_PER_TAB = 4 };
+enum { TF_MAX_PANES_PER_TAB = 4, TF_TAB_SLOT_W = 192, TF_TAB_SLOT_GAP = 8 };
 
 typedef struct {
     uint64_t uid;
@@ -20,6 +20,8 @@ typedef struct {
     int active_pane;
     bool split_vertical; /* false = horizontal (side-by-side), true = vertical (stacked) */
     float browser_width;
+    float close_shift_target; /* cumulative close-shift spring target for smooth tab slide */
+    float close_shift_cur;    /* remaining visual shift carried across rapid closes */
 } tf_tab;
 
 typedef struct tf_workspace tf_workspace;

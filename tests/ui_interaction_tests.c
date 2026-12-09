@@ -7,6 +7,7 @@
 #include "sftp_browser.h"
 #include "workspace.h"
 #include <cui/cui.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -181,6 +182,56 @@ static void test_tab_clicks_reorder_close_context_menu(void) {
     for (int k = 0; k < 6; ++k) step_ws(ui, &ws);
     cui_rect after_scroll = slot_rect_of(ui, 0);
     CHECK(after_scroll.x < before_scroll.x - 10.0f, "horizontal scroll smoothly shifts overflowed tab strip");
+
+    /* 11. Vertical mouse wheel scroll over overflowed tab strip scrolls horizontally both ways */
+    cui_input_mouse_move(ui, before_scroll.x + 80.0f, before_scroll.y + 16.0f);
+    cui_input_scroll(ui, 0.0f, -3.0f);
+    for (int k = 0; k < 6; ++k) step_ws(ui, &ws);
+    cui_rect after_wheel_down = slot_rect_of(ui, 0);
+    CHECK(after_wheel_down.x < after_scroll.x - 10.0f, "vertical mouse wheel down scrolls overflowed tab strip right");
+
+    cui_input_scroll(ui, 0.0f, 6.0f);
+    for (int k = 0; k < 10; ++k) step_ws(ui, &ws);
+    cui_rect after_wheel_up = slot_rect_of(ui, 0);
+    CHECK(after_wheel_up.x > after_wheel_down.x + 10.0f, "vertical mouse wheel up scrolls overflowed tab strip left");
+
+    cui_input_scroll(ui, 0.05f, -3.0f);
+    for (int k = 0; k < 6; ++k) step_ws(ui, &ws);
+    cui_rect after_diag_wheel = slot_rect_of(ui, 0);
+    CHECK(after_diag_wheel.x < after_wheel_up.x - 10.0f, "mostly-vertical wheel scroll still scrolls tab strip horizontally");
+
+    /* 12. Closing a tab animates tabs to the right smoothly into place (and respects reduced motion) */
+    cui_input_scroll(ui, 20.0f, 0.0f);
+    for (int k = 0; k < 40; ++k) step_ws(ui, &ws);
+    float orig_x1 = slot_rect_of(ui, 1).x;
+    float orig_x2 = slot_rect_of(ui, 2).x;
+    tf_workspace_close_tab(&ws, 1);
+    step_ws(ui, &ws);
+    float shift_mid1 = slot_rect_of(ui, 1).x;
+    CHECK(shift_mid1 > orig_x1 + 20.0f && shift_mid1 < orig_x2,
+          "closing a tab animates the next tab smoothly instead of snapping");
+    step_ws(ui, &ws);
+    step_ws(ui, &ws);
+    float shift_mid2 = slot_rect_of(ui, 1).x;
+    CHECK(shift_mid2 < shift_mid1 && shift_mid2 > orig_x1,
+          "tab close animation progresses leftward across frames");
+
+    /* Rapid second close mid-animation carries remaining offset smoothly */
+    tf_workspace_close_tab(&ws, 1);
+    step_ws(ui, &ws);
+    float after_rapid = slot_rect_of(ui, 1).x;
+    CHECK(after_rapid > shift_mid2 + 50.0f,
+          "rapid tab close mid-animation carries remaining shift without snapping");
+
+    for (int k = 0; k < 45; ++k) step_ws(ui, &ws);
+    float settled_x1 = slot_rect_of(ui, 1).x;
+    CHECK(fabsf(settled_x1 - orig_x1) < 0.5f, "tab close shift settles cleanly at target slot position");
+
+    cui_set_reduced_motion(ui, true);
+    tf_workspace_close_tab(&ws, 1);
+    step_ws(ui, &ws);
+    float snapped_x1 = slot_rect_of(ui, 1).x;
+    CHECK(fabsf(snapped_x1 - orig_x1) < 0.5f, "reduced motion snaps tab shift immediately on close");
 
     tf_workspace_shutdown(&ws);
     app_settings_free(&chrome.settings);
