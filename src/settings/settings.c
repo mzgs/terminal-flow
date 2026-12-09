@@ -501,8 +501,7 @@ static bool is_reserved_combo(cui_key_combo combo) {
     if (combo.key == CUI_KEY_F && combo.mods == (CUI_MOD_PRIMARY | CUI_MOD_CTRL))
         return true;
     if (combo.mods == CUI_MOD_PRIMARY &&
-        (combo.key == CUI_KEY_Q || combo.key == CUI_KEY_W ||
-         combo.key == CUI_KEY_M || combo.key == CUI_KEY_H))
+        (combo.key == CUI_KEY_Q || combo.key == CUI_KEY_M || combo.key == CUI_KEY_H))
         return true;
 #else
     if (combo.key == CUI_KEY_Q && combo.mods == CUI_MOD_PRIMARY)

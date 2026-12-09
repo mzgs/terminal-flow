@@ -248,6 +248,14 @@ static void test_tab_clicks_reorder_close_context_menu(void) {
     float snapped_x1 = slot_rect_of(ui, 1).x;
     CHECK(fabsf(snapped_x1 - orig_x1) < 0.5f, "reduced motion snaps tab shift immediately on close");
 
+    /* 13. Primary+W closes the active tab even while terminal holds keyboard focus */
+    int tabs_before_cmd_w = ws.tab_count;
+    CHECK(tabs_before_cmd_w >= 2, "at least two tabs open before Primary+W shortcut");
+    cui_input_key(ui, CUI_KEY_W, true, CUI_MOD_PRIMARY);
+    step_ws(ui, &ws);
+    cui_input_key(ui, CUI_KEY_W, false, 0);
+    CHECK(ws.tab_count == tabs_before_cmd_w - 1, "Primary+W closes the current tab");
+
     tf_workspace_shutdown(&ws);
     app_settings_free(&chrome.settings);
     cui_destroy(ui);

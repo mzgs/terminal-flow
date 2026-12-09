@@ -258,14 +258,25 @@ static void trim_menu_to_count(NSMenu *menu, NSInteger count) {
 
 static void ensure_key_monitor(AppMenuTarget *target) {
     if (!target.keyMonitor) {
-        /* CUI consumes custom Command shortcuts before the native menu sees them. */
+        /* CUI consumes custom Command shortcuts before the native menu sees them,
+         * but leaves Cmd+W to Window->Close; route Cmd+W back to CUI so it closes tabs/panes. */
         target.keyMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
-            if (!target.settingsOpen || *target.settingsOpen) return event;
             NSEventModifierFlags modifiers = event.modifierFlags &
                 (NSEventModifierFlagCommand | NSEventModifierFlagControl |
                  NSEventModifierFlagOption | NSEventModifierFlagShift);
+            NSString *chars = event.charactersIgnoringModifiers.lowercaseString;
+            if ((modifiers & NSEventModifierFlagCommand) && [chars isEqualToString:@"w"]) {
+                void *native = cui_app_native_window(NULL);
+                NSWindow *mainWin = native ? (__bridge NSWindow *)native : nil;
+                if (mainWin && event.window == mainWin &&
+                    (mainWin.firstResponder == mainWin.contentView || mainWin.firstResponder == mainWin)) {
+                    [mainWin.contentView keyDown:event];
+                    return nil;
+                }
+            }
+            if (!target.settingsOpen || *target.settingsOpen) return event;
             if (modifiers == NSEventModifierFlagCommand &&
-                [event.charactersIgnoringModifiers isEqualToString:@","]) {
+                [chars isEqualToString:@","]) {
                 [target showSettings:nil];
                 return nil;
             }
@@ -304,6 +315,14 @@ void app_menu_install(const app_menu_hooks *hooks) {
         if (item.action == @selector(terminate:)) {
             item.target = target;
             item.action = @selector(quitApp:);
+        }
+    }
+
+    /* Unbind Cmd+W from CUI's default Window -> Close so File -> Close tab owns Cmd+W. */
+    for (NSMenuItem *item in NSApp.windowsMenu.itemArray) {
+        if (item.action == @selector(performClose:)) {
+            item.keyEquivalent = @"";
+            item.keyEquivalentModifierMask = 0;
         }
     }
 

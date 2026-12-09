@@ -271,8 +271,10 @@ static void test_deferred_keybindings_persistence_and_reset(void) {
     CHECK(app_keybinding_conflict(&chrome.settings, find_kb) == APP_CONFLICT_SETTINGS);
     chrome.settings.keybindings[find_kb].combo = (cui_key_combo){ CUI_MOD_PRIMARY, CUI_KEY_Q };
     CHECK(app_keybinding_conflict(&chrome.settings, find_kb) == APP_CONFLICT_SETTINGS);
-    chrome.settings.keybindings[find_kb].combo = (cui_key_combo){ CUI_MOD_PRIMARY, CUI_KEY_W };
+    chrome.settings.keybindings[find_kb].combo = (cui_key_combo){ CUI_MOD_PRIMARY, CUI_KEY_M };
     CHECK(app_keybinding_conflict(&chrome.settings, find_kb) == APP_CONFLICT_SETTINGS);
+    chrome.settings.keybindings[find_kb].combo = (cui_key_combo){ CUI_MOD_PRIMARY, CUI_KEY_W };
+    CHECK(app_keybinding_conflict(&chrome.settings, find_kb) == APP_CONFLICT_NONE);
 #else
     chrome.settings.keybindings[find_kb].combo = (cui_key_combo){ CUI_MOD_PRIMARY, CUI_KEY_Q };
     CHECK(app_keybinding_conflict(&chrome.settings, find_kb) == APP_CONFLICT_SETTINGS);
