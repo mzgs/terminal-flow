@@ -419,6 +419,8 @@ struct tf_sftp_conn {
 #endif
     tf_ssh_profile profile;
     sftp_client *client;
+    unsigned owners;
+    unsigned workers;
     bool cancelled;
 };
 
@@ -436,6 +438,29 @@ static void unlock_op(tf_sftp_conn *c) {
 #else
     pthread_mutex_unlock(&c->op_lock);
 #endif
+}
+
+static void lock_proc(tf_sftp_conn *conn) {
+#ifdef _WIN32
+    EnterCriticalSection(&conn->proc_lock);
+#else
+    pthread_mutex_lock(&conn->proc_lock);
+#endif
+}
+
+static void unlock_proc(tf_sftp_conn *conn) {
+#ifdef _WIN32
+    LeaveCriticalSection(&conn->proc_lock);
+#else
+    pthread_mutex_unlock(&conn->proc_lock);
+#endif
+}
+
+static bool conn_cancelled(tf_sftp_conn *conn) {
+    lock_proc(conn);
+    bool cancelled = conn->cancelled;
+    unlock_proc(conn);
+    return cancelled;
 }
 
 static void drain_stderr(sftp_client *cl) {
@@ -460,10 +485,10 @@ static void drain_stderr(sftp_client *cl) {
 
 static void sftp_client_destroy(tf_sftp_conn *conn, sftp_client *cl) {
     if (!cl) return;
+    lock_proc(conn);
 #ifdef _WIN32
-    EnterCriticalSection(&conn->proc_lock);
     if (conn->active_proc == cl->proc) conn->active_proc = NULL;
-    LeaveCriticalSection(&conn->proc_lock);
+    unlock_proc(conn);
     if (cl->in_w) CloseHandle(cl->in_w);
     if (cl->out_r) CloseHandle(cl->out_r);
     if (cl->proc) {
@@ -472,9 +497,8 @@ static void sftp_client_destroy(tf_sftp_conn *conn, sftp_client *cl) {
         CloseHandle(cl->proc);
     }
 #else
-    pthread_mutex_lock(&conn->proc_lock);
     if (conn->active_pid == cl->pid) conn->active_pid = 0;
-    pthread_mutex_unlock(&conn->proc_lock);
+    unlock_proc(conn);
     if (cl->in_fd >= 0) close(cl->in_fd);
     if (cl->out_fd >= 0) close(cl->out_fd);
     if (cl->err_fd >= 0) close(cl->err_fd);
@@ -679,6 +703,10 @@ static sftp_client *sftp_client_spawn(tf_sftp_conn *conn, char *err, size_t err_
         return NULL;
     }
     if (pid == 0) {
+        sigset_t mask;
+        sigemptyset(&mask);
+        sigaddset(&mask, SIGPIPE);
+        sigprocmask(SIG_UNBLOCK, &mask, NULL);
         dup2(p_in[0], STDIN_FILENO);
         dup2(p_out[1], STDOUT_FILENO);
         dup2(p_err[1], STDERR_FILENO);
@@ -704,9 +732,15 @@ static sftp_client *sftp_client_spawn(tf_sftp_conn *conn, char *err, size_t err_
     cl->in_fd = p_in[1];
     cl->out_fd = p_out[0];
     cl->err_fd = p_err[0];
-    pthread_mutex_lock(&conn->proc_lock);
+    lock_proc(conn);
     conn->active_pid = pid;
-    pthread_mutex_unlock(&conn->proc_lock);
+    bool cancelled = conn->cancelled;
+    unlock_proc(conn);
+    if (cancelled) {
+        tf_ssh_command_free(&cmd);
+        sftp_client_destroy(conn, cl);
+        return NULL;
+    }
 #else
     /* shortcut: Windows pipe-based ssh -s sftp spawn stub; implement CreateProcessW + pipes when verifying on Windows. */
     tf_ssh_command_free(&cmd);
@@ -757,16 +791,18 @@ static sftp_client *sftp_client_spawn(tf_sftp_conn *conn, char *err, size_t err_
 }
 
 static sftp_client *conn_ensure_client(tf_sftp_conn *conn, char *err, size_t err_cap) {
-    if (conn->cancelled) {
-        conn->cancelled = false;
-        if (conn->client) {
-            sftp_client_destroy(conn, conn->client);
-            conn->client = NULL;
-        }
+    lock_proc(conn);
+    bool closed = conn->owners == 0;
+    bool cancelled = conn->cancelled;
+    if (!closed) conn->cancelled = false;
+    unlock_proc(conn);
+    if (closed) {
+        set_err(err, err_cap, "SFTP connection closed");
+        return NULL;
     }
     if (conn->client) {
         time_t now = time(NULL);
-        if (!conn->client->healthy || (now - conn->client->last_used) >= SFTP_IDLE_TIMEOUT_S) {
+        if (cancelled || !conn->client->healthy || (now - conn->client->last_used) >= SFTP_IDLE_TIMEOUT_S) {
             sftp_client_destroy(conn, conn->client);
             conn->client = NULL;
         }
@@ -829,6 +865,7 @@ tf_sftp_conn *tf_sftp_conn_create(const tf_ssh_profile *profile) {
     tf_sftp_conn *c = (tf_sftp_conn *)calloc(1, sizeof *c);
     if (!c) return NULL;
     c->profile = *profile;
+    c->owners = 1;
 #ifdef _WIN32
     InitializeCriticalSection(&c->op_lock);
     InitializeCriticalSection(&c->proc_lock);
@@ -850,29 +887,47 @@ void tf_sftp_conn_configure(tf_sftp_conn *conn, const tf_ssh_profile *profile) {
     unlock_op(conn);
 }
 
-void tf_sftp_conn_cancel(tf_sftp_conn *conn) {
-    if (!conn) return;
+static void cancel_locked(tf_sftp_conn *conn) {
+    conn->cancelled = true;
 #ifdef _WIN32
-    EnterCriticalSection(&conn->proc_lock);
-    conn->cancelled = true;
     if (conn->active_proc) TerminateProcess(conn->active_proc, 1);
-    LeaveCriticalSection(&conn->proc_lock);
 #else
-    pthread_mutex_lock(&conn->proc_lock);
-    conn->cancelled = true;
     if (conn->active_pid > 0) kill(conn->active_pid, SIGKILL);
-    pthread_mutex_unlock(&conn->proc_lock);
 #endif
 }
 
-void tf_sftp_conn_destroy(tf_sftp_conn *conn) {
+void tf_sftp_conn_cancel(tf_sftp_conn *conn) {
     if (!conn) return;
-    tf_sftp_conn_cancel(conn);
+    lock_proc(conn);
+    cancel_locked(conn);
+    unlock_proc(conn);
+}
+
+tf_sftp_conn *tf_sftp_conn_share(tf_sftp_conn *conn) {
+    if (!conn) return NULL;
+    lock_proc(conn);
+    conn->owners++;
+    unlock_proc(conn);
+    return conn;
+}
+
+void tf_sftp_conn_worker_begin(tf_sftp_conn *conn) {
+    if (!conn) return;
+    lock_proc(conn);
+    conn->workers++;
+    unlock_proc(conn);
+}
+
+static void release_conn(tf_sftp_conn *conn, bool worker) {
+    if (!conn) return;
+    lock_proc(conn);
+    if (worker) conn->workers--;
+    else if (--conn->owners == 0) cancel_locked(conn);
+    bool last = !conn->owners && !conn->workers;
+    unlock_proc(conn);
+    if (!last) return;
     lock_op(conn);
-    if (conn->client) {
-        sftp_client_destroy(conn, conn->client);
-        conn->client = NULL;
-    }
+    sftp_client_destroy(conn, conn->client);
     unlock_op(conn);
 #ifdef _WIN32
     DeleteCriticalSection(&conn->op_lock);
@@ -882,6 +937,14 @@ void tf_sftp_conn_destroy(tf_sftp_conn *conn) {
     pthread_mutex_destroy(&conn->proc_lock);
 #endif
     free(conn);
+}
+
+void tf_sftp_conn_worker_end(tf_sftp_conn *conn) {
+    release_conn(conn, true);
+}
+
+void tf_sftp_conn_destroy(tf_sftp_conn *conn) {
+    release_conn(conn, false);
 }
 
 void tf_sftp_listing_free(tf_sftp_listing *listing) {
@@ -1048,7 +1111,7 @@ bool tf_sftp_list(tf_sftp_conn *conn, const char *path, tf_sftp_listing *out, ch
         if (!cl) break;
         bool broken = false;
         ok = sftp_list_once(cl, path, out, &broken, err, err_cap);
-        if (ok || !broken || conn->cancelled) break;
+        if (ok || !broken || conn_cancelled(conn)) break;
     }
     unlock_op(conn);
     return ok;
@@ -1295,7 +1358,7 @@ bool tf_sftp_read_file(tf_sftp_conn *conn, const char *path, size_t max_bytes,
         if (!cl) break;
         bool broken = false;
         ok = sftp_read_file_once(cl, path, max_bytes, out_bytes, out_len, out_perms, &broken, err, err_cap);
-        if (ok || !broken || conn->cancelled) break;
+        if (ok || !broken || conn_cancelled(conn)) break;
     }
     unlock_op(conn);
     return ok;
@@ -1769,7 +1832,7 @@ bool tf_sftp_download_to(tf_sftp_conn *conn, const char *remote_path, const char
         sftp_attrs at;
         bool broken = false;
         if (!sftp_stat_impl(cl, remote_path, false, &at, NULL, &broken, err, err_cap)) {
-            if (broken && !conn->cancelled) continue;
+            if (broken && !conn_cancelled(conn)) continue;
             break;
         }
         if ((at.permissions & 0170000u) == 0120000u) {
@@ -1798,7 +1861,7 @@ bool tf_sftp_download_to(tf_sftp_conn *conn, const char *remote_path, const char
             set_err(err, err_cap, "Unsupported remote file type for download");
             break;
         }
-        if (ok || !broken || conn->cancelled) break;
+        if (ok || !broken || conn_cancelled(conn)) break;
     }
     unlock_op(conn);
     return ok;

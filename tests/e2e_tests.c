@@ -426,19 +426,76 @@ static void test_e2e_sftp_real_server(void) {
     /* Remote File Editor async load over real SFTP! */
     tf_file_editor *ed = tf_file_editor_create();
     CHECK(tf_file_editor_open_remote(ed, &prof, conn, f2_path), "file_editor async open_remote");
-    /* Wait briefly for background SFTP read thread to finish */
-    sleep_ms(300);
-    CHECK(tf_file_editor_is_open(ed), "file_editor open after remote load");
+    tf_sftp_conn_destroy(conn);
+    cui_ctx *ui = cui_create(&(cui_ctx_desc){ .theme = CUI_THEME_DARK });
+    cui_set_viewport(ui, 1000, 600, 1);
+    for (int i = 0; i < 200 && tf_file_editor_prevent_close(ed); i++) {
+        cui_begin_frame(ui, 0.016f);
+        tf_file_editor_draw(ed, ui);
+        cui_end_frame(ui);
+        sleep_ms(5);
+    }
+    CHECK(tf_file_editor_is_open(ed) && !tf_file_editor_prevent_close(ed),
+          "editor finishes loading after the original connection owner closes");
     tf_file_editor_destroy(ed);
+    cui_destroy(ui);
 
     tf_sftp_progress_destroy(prog);
-    tf_sftp_conn_destroy(conn);
     free(big);
     free(bin_data);
     free(dl_buf);
 
     if (saved_path) { setenv("PATH", saved_path, 1); free(saved_path); }
     rm_rf_tmp(root);
+}
+
+static void test_close_busy_ssh_tab(void) {
+    char dir[] = "/tmp/tf-e2e-close-XXXXXX";
+    if (!mkdtemp(dir)) { CHECK(false, "create SFTP close fixture"); return; }
+    char shim[256], started[256], dest[256];
+    snprintf(shim, sizeof shim, "%s/ssh", dir);
+    snprintf(started, sizeof started, "%s/started", dir);
+    snprintf(dest, sizeof dest, "%s/download", dir);
+    FILE *f = fopen(shim, "w");
+    CHECK(f != NULL, "create stalled SSH shim");
+    if (!f) { rm_rf_tmp(dir); return; }
+    fprintf(f, "#!/bin/sh\necho started >> '%s'\nexec /bin/sleep 10\n", started);
+    fclose(f);
+    chmod(shim, 0755);
+    char *saved_path = getenv("PATH") ? strdup(getenv("PATH")) : NULL;
+    setenv("PATH", dir, 1);
+
+    tf_ssh_profile prof;
+    tf_ssh_profile_defaults(&prof);
+    tf_uuid_v4(prof.id);
+    strcpy(prof.name, "Close test");
+    strcpy(prof.host, "localhost");
+    strcpy(prof.username, "tester");
+    tf_pane *pane = calloc(1, sizeof *pane);
+    pane->kind = TF_TAB_SSH;
+    pane->browser = tf_sftp_browser_create(&prof);
+    tf_tab tabs[2] = {{ .panes = {pane}, .pane_count = 1 }};
+    tf_workspace ws = { .tabs = tabs, .tab_count = 2 };
+    tf_sftp_browser_toggle(pane->browser, "/");
+    for (int i = 0; i < 200 && access(started, F_OK); i++) sleep_ms(5);
+    CHECK(access(started, F_OK) == 0, "browser is waiting for SFTP handshake");
+    pane->transfer = tf_sftp_transfer_start(pane->browser, "/file", dest, NULL, 0);
+    CHECK(pane->transfer != NULL, "queue terminal download behind browser listing");
+    tf_sftp_job *pending = tf_sftp_transfer_start(pane->browser, "/other", dest, NULL, 0);
+    tf_workspace_close_tab(&ws, 0);
+    CHECK(ws.tab_count == 1, "closed busy SSH tab");
+
+    const char *result = NULL;
+    for (int i = 0; pending && !result && i < 200; i++) {
+        result = tf_sftp_transfer_poll(pending, NULL, 0, NULL);
+        if (!result) sleep_ms(5);
+    }
+    CHECK(result && strcmp(result, "SFTP connection closed") == 0 && access(dest, F_OK) != 0,
+          "queued work stops without reconnecting");
+    tf_sftp_job_release(pending);
+    if (saved_path) { setenv("PATH", saved_path, 1); free(saved_path); }
+    else unsetenv("PATH");
+    rm_rf_tmp(dir);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -586,6 +643,7 @@ int main(void) {
     test_e2e_live_terminal();
     test_e2e_workspace_session_roundtrip();
     test_e2e_sftp_real_server();
+    test_close_busy_ssh_tab();
     test_e2e_backup_roundtrip();
     test_e2e_archive_extract();
     test_e2e_selection_query();

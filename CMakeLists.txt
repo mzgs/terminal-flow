@@ -138,6 +138,7 @@ add_library(app_term STATIC
     src/sftp/sftp_client.c
     src/ui/font_cache.c
     src/ui/file_editor.c
+    src/ui/file_job.c
     src/ui/ssh_dialogs.c
     src/ui/sftp_browser.c
     src/ui/term_view.c

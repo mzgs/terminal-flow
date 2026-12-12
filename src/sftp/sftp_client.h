@@ -50,6 +50,11 @@ bool tf_sftp_progress_read(tf_sftp_progress *p, char *label_out, size_t label_ca
 
 /* Connection lifecycle (thread-safe; cancel/close kills child immediately without blocking I/O). */
 tf_sftp_conn *tf_sftp_conn_create(const tf_ssh_profile *profile);
+/* Browser and editor each own a share. Last owner cancels outstanding work. */
+tf_sftp_conn *tf_sftp_conn_share(tf_sftp_conn *conn);
+/* Register before spawning. Queued workers keep the connection alive through completion. */
+void tf_sftp_conn_worker_begin(tf_sftp_conn *conn);
+void tf_sftp_conn_worker_end(tf_sftp_conn *conn);
 void tf_sftp_conn_configure(tf_sftp_conn *conn, const tf_ssh_profile *profile);
 void tf_sftp_conn_cancel(tf_sftp_conn *conn); /* kills current process; next op reconnects */
 void tf_sftp_conn_destroy(tf_sftp_conn *conn);

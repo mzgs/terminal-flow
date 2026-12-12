@@ -1,19 +1,11 @@
 #include "sftp_browser.h"
 #include "platform.h"
+#include "file_job.h"
 #include <cui/cui_app.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#ifdef _WIN32
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  include <windows.h>
-#else
-#  include <pthread.h>
-#endif
 
 typedef enum {
     SFTP_JOB_NONE = 0,
@@ -34,26 +26,26 @@ typedef enum {
     SFTP_MODAL_DELETE,
 } sftp_modal_kind;
 
-typedef struct {
-    tf_sftp_browser *browser;
+struct tf_sftp_job {
+    tf_file_job *worker;
     tf_sftp_conn *conn;
     tf_sftp_progress *progress;
-    uint64_t revision;
     sftp_job_kind kind;
     char arg1[1024];
     char arg2[1024];
     char **upload_paths;
     int upload_count;
-} sftp_job_args;
+    bool ok;
+    tf_sftp_listing listing;
+    char msg[256];
+    char err[256];
+};
 
 struct tf_sftp_browser {
     tf_ssh_profile profile;
     tf_sftp_conn *conn;
-    tf_sftp_progress *progress;
+    tf_sftp_job *job;
     bool open;
-    bool busy;
-    bool transfer_busy;
-    uint64_t revision;
 
     char directory[1024];
     char path_input[1024];
@@ -75,37 +67,7 @@ struct tf_sftp_browser {
     char modal_input[256];
     char modal_target[1024];
     char modal_error[256];
-
-    /* Async completion handoff */
-#ifdef _WIN32
-    CRITICAL_SECTION res_lock;
-#else
-    pthread_mutex_t res_lock;
-#endif
-    bool has_result;
-    uint64_t res_revision;
-    sftp_job_kind res_kind;
-    bool res_ok;
-    tf_sftp_listing res_listing;
-    char res_msg[256];
-    char res_err[256];
 };
-
-static void res_lock(tf_sftp_browser *b) {
-#ifdef _WIN32
-    EnterCriticalSection(&b->res_lock);
-#else
-    pthread_mutex_lock(&b->res_lock);
-#endif
-}
-
-static void res_unlock(tf_sftp_browser *b) {
-#ifdef _WIN32
-    LeaveCriticalSection(&b->res_lock);
-#else
-    pthread_mutex_unlock(&b->res_lock);
-#endif
-}
 
 static bool contains_ci(const char *hay, const char *needle) {
     if (!needle || !needle[0]) return true;
@@ -138,131 +100,112 @@ static const char *entry_icon(const tf_sftp_entry *e) {
     return CUI_ICON_FILE_TEXT;
 }
 
-static void free_job_args(sftp_job_args *a) {
-    if (!a) return;
+static void free_job_args(void *param) {
+    tf_sftp_job *a = param;
     for (int i = 0; i < a->upload_count; ++i) free(a->upload_paths[i]);
     free(a->upload_paths);
+    tf_sftp_progress_destroy(a->progress);
+    tf_sftp_listing_free(&a->listing);
     free(a);
 }
 
-#ifdef _WIN32
-static DWORD WINAPI sftp_worker_proc(LPVOID param) {
-#else
-static void *sftp_worker_proc(void *param) {
-#endif
-    sftp_job_args *a = (sftp_job_args *)param;
-    tf_sftp_browser *b = a->browser;
+void tf_sftp_job_release(tf_sftp_job *job) {
+    if (job) tf_file_job_release(job->worker);
+}
 
+static void sftp_worker_proc(void *param) {
+    tf_sftp_job *a = param;
     bool ok = false;
-    tf_sftp_listing list;
-    memset(&list, 0, sizeof list);
-    char msg[256] = {0};
-    char err[256] = {0};
-
     switch (a->kind) {
     case SFTP_JOB_LIST:
-        ok = tf_sftp_list(a->conn, a->arg1, &list, err, sizeof err);
+        ok = tf_sftp_list(a->conn, a->arg1, &a->listing, a->err, sizeof a->err);
         break;
     case SFTP_JOB_CREATE_FILE:
-        ok = tf_sftp_create(a->conn, a->arg1, false, err, sizeof err);
-        if (ok) snprintf(msg, sizeof msg, "Created file.");
+        ok = tf_sftp_create(a->conn, a->arg1, false, a->err, sizeof a->err);
+        if (ok) snprintf(a->msg, sizeof a->msg, "Created file.");
         break;
     case SFTP_JOB_CREATE_DIR:
-        ok = tf_sftp_create(a->conn, a->arg1, true, err, sizeof err);
-        if (ok) snprintf(msg, sizeof msg, "Created folder.");
+        ok = tf_sftp_create(a->conn, a->arg1, true, a->err, sizeof a->err);
+        if (ok) snprintf(a->msg, sizeof a->msg, "Created folder.");
         break;
     case SFTP_JOB_RENAME:
-        ok = tf_sftp_rename(a->conn, a->arg1, a->arg2, err, sizeof err);
-        if (ok) snprintf(msg, sizeof msg, "Renamed entry.");
+        ok = tf_sftp_rename(a->conn, a->arg1, a->arg2, a->err, sizeof a->err);
+        if (ok) snprintf(a->msg, sizeof a->msg, "Renamed entry.");
         break;
     case SFTP_JOB_DELETE:
-        ok = tf_sftp_delete(a->conn, a->arg1, err, sizeof err);
-        if (ok) snprintf(msg, sizeof msg, "Deleted entry.");
+        ok = tf_sftp_delete(a->conn, a->arg1, a->err, sizeof a->err);
+        if (ok) snprintf(a->msg, sizeof a->msg, "Deleted entry.");
         break;
     case SFTP_JOB_UPLOAD:
         ok = tf_sftp_upload(a->conn, a->arg1, (const char *const *)a->upload_paths, a->upload_count,
-                            a->progress, err, sizeof err);
-        if (ok) snprintf(msg, sizeof msg, "Upload complete.");
+                            a->progress, a->err, sizeof a->err);
+        if (ok) snprintf(a->msg, sizeof a->msg, "Upload complete.");
         break;
     case SFTP_JOB_DOWNLOAD:
-        ok = tf_sftp_download_to(a->conn, a->arg1, a->arg2, a->progress, err, sizeof err);
-        if (ok) snprintf(msg, sizeof msg, "Downloaded to %s", a->arg2);
+        ok = tf_sftp_download_to(a->conn, a->arg1, a->arg2, a->progress, a->err, sizeof a->err);
+        if (ok) snprintf(a->msg, sizeof a->msg, "Downloaded to %s", a->arg2);
         break;
     default:
         break;
     }
 
-    /* Post result back to UI thread if revision still matches. */
-    res_lock(b);
-    if (a->revision == b->revision) {
-        tf_sftp_listing_free(&b->res_listing);
-        b->has_result = true;
-        b->res_revision = a->revision;
-        b->res_kind = a->kind;
-        b->res_ok = ok;
-        b->res_listing = list;
-        snprintf(b->res_msg, sizeof b->res_msg, "%s", msg);
-        snprintf(b->res_err, sizeof b->res_err, "%s", err);
-    } else {
-        tf_sftp_listing_free(&list);
-    }
-    res_unlock(b);
-
-    cui_app *app = cui_app_current();
-    if (app) cui_app_wakeup(app);
-
-    free_job_args(a);
-#ifdef _WIN32
-    return 0;
-#else
-    return NULL;
-#endif
+    a->ok = ok;
 }
 
-static bool spawn_job(tf_sftp_browser *b, sftp_job_kind kind, const char *arg1, const char *arg2,
-                      const char *const *upload_paths, int upload_count) {
-    if (!b || !b->conn || b->busy) return false;
-    sftp_job_args *a = (sftp_job_args *)calloc(1, sizeof *a);
-    if (!a) return false;
-    a->browser = b;
+static tf_sftp_job *start_job(tf_sftp_browser *b, sftp_job_kind kind, const char *arg1,
+                              const char *arg2, const char *const *upload_paths, int upload_count) {
+    if (!b || !b->conn) return NULL;
+    tf_sftp_job *a = calloc(1, sizeof *a);
+    if (!a) return NULL;
     a->conn = b->conn;
-    a->progress = b->progress;
-    a->revision = ++b->revision;
+    if (kind == SFTP_JOB_UPLOAD || kind == SFTP_JOB_DOWNLOAD) {
+        a->progress = tf_sftp_progress_create();
+        if (!a->progress) { free(a); return NULL; }
+    }
     a->kind = kind;
     if (arg1) snprintf(a->arg1, sizeof a->arg1, "%s", arg1);
     if (arg2) snprintf(a->arg2, sizeof a->arg2, "%s", arg2);
     if (upload_count > 0 && upload_paths) {
         a->upload_paths = (char **)calloc((size_t)upload_count, sizeof(char *));
-        if (!a->upload_paths) { free(a); return false; }
+        if (!a->upload_paths) { free_job_args(a); return NULL; }
         for (int i = 0; i < upload_count; ++i) {
             size_t n = strlen(upload_paths[i]) + 1;
             a->upload_paths[i] = (char *)malloc(n);
-            if (a->upload_paths[i]) {
-                memcpy(a->upload_paths[i], upload_paths[i], n);
-                a->upload_count++;
-            }
+            if (!a->upload_paths[i]) { free_job_args(a); return NULL; }
+            memcpy(a->upload_paths[i], upload_paths[i], n);
+            a->upload_count++;
         }
     }
 
-    b->busy = true;
-    b->transfer_busy = (kind == SFTP_JOB_UPLOAD || kind == SFTP_JOB_DOWNLOAD);
+    tf_file_job *worker = tf_file_job_start(b->conn, a, sftp_worker_proc, free_job_args);
+    if (!worker) return NULL;
+    a->worker = worker;
+    return a;
+}
+
+tf_sftp_job *tf_sftp_transfer_start(tf_sftp_browser *b, const char *remote_path,
+                                    const char *download_dest, const char *const *uploads, int count) {
+    return start_job(b, download_dest ? SFTP_JOB_DOWNLOAD : SFTP_JOB_UPLOAD,
+                     remote_path, download_dest, uploads, count);
+}
+
+const char *tf_sftp_transfer_poll(tf_sftp_job *job, char *label, size_t cap, int *pct) {
+    if (tf_file_job_result(job->worker))
+        return job->ok ? job->msg : (job->err[0] ? job->err : "Transfer failed.");
+    tf_sftp_progress_read(job->progress, label, cap, pct, NULL, NULL);
+    return NULL;
+}
+
+static void spawn_job(tf_sftp_browser *b, sftp_job_kind kind, const char *arg1, const char *arg2,
+                      const char *const *upload_paths, int upload_count) {
+    if (b->job) return;
+    b->job = start_job(b, kind, arg1, arg2, upload_paths, upload_count);
+    if (!b->job) {
+        snprintf(b->error_msg, sizeof b->error_msg, "Couldn’t start SFTP operation.");
+        return;
+    }
     b->error_msg[0] = '\0';
     if (kind == SFTP_JOB_LIST) snprintf(b->status_msg, sizeof b->status_msg, "Loading…");
-
-#ifdef _WIN32
-    HANDLE th = CreateThread(NULL, 0, sftp_worker_proc, a, 0, NULL);
-    if (!th) { free_job_args(a); b->busy = false; b->transfer_busy = false; return false; }
-    CloseHandle(th);
-#else
-    pthread_t th;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    int rc = pthread_create(&th, &attr, sftp_worker_proc, a);
-    pthread_attr_destroy(&attr);
-    if (rc != 0) { free_job_args(a); b->busy = false; b->transfer_busy = false; return false; }
-#endif
-    return true;
 }
 
 static void navigate_to(tf_sftp_browser *b, const char *path) {
@@ -271,11 +214,10 @@ static void navigate_to(tf_sftp_browser *b, const char *path) {
 }
 
 static void cancel_transfer(tf_sftp_browser *b) {
-    if (!b || !b->busy) return;
-    b->revision++;
+    if (!b || !b->job) return;
     tf_sftp_conn_cancel(b->conn);
-    b->busy = false;
-    b->transfer_busy = false;
+    tf_sftp_job_release(b->job);
+    b->job = NULL;
     snprintf(b->status_msg, sizeof b->status_msg, "Transfer cancelled.");
     b->error_msg[0] = '\0';
 }
@@ -286,28 +228,16 @@ tf_sftp_browser *tf_sftp_browser_create(const tf_ssh_profile *profile) {
     if (!b) return NULL;
     b->profile = *profile;
     b->conn = tf_sftp_conn_create(profile);
-    b->progress = tf_sftp_progress_create();
+    if (!b->conn) { free(b); return NULL; }
     b->selected_index = -1;
-#ifdef _WIN32
-    InitializeCriticalSection(&b->res_lock);
-#else
-    pthread_mutex_init(&b->res_lock, NULL);
-#endif
     return b;
 }
 
 void tf_sftp_browser_destroy(tf_sftp_browser *b) {
     if (!b) return;
-    b->revision++;
+    tf_sftp_job_release(b->job);
     tf_sftp_conn_destroy(b->conn);
-    tf_sftp_progress_destroy(b->progress);
     tf_sftp_listing_free(&b->listing);
-    tf_sftp_listing_free(&b->res_listing);
-#ifdef _WIN32
-    DeleteCriticalSection(&b->res_lock);
-#else
-    pthread_mutex_destroy(&b->res_lock);
-#endif
     free(b);
 }
 
@@ -339,7 +269,7 @@ void tf_sftp_browser_toggle(tf_sftp_browser *b, const char *initial_dir) {
     const char *start = (initial_dir && initial_dir[0])
                             ? initial_dir
                             : (b->profile.remote_directory[0] ? b->profile.remote_directory : ".");
-    if (!b->busy) navigate_to(b, start);
+    if (!b->job) navigate_to(b, start);
 }
 
 void tf_sftp_browser_close(tf_sftp_browser *b) {
@@ -351,39 +281,21 @@ void tf_sftp_browser_close(tf_sftp_browser *b) {
 }
 
 static void poll_result(tf_sftp_browser *b) {
-    res_lock(b);
-    bool ready = b->has_result;
-    if (!ready) {
-        res_unlock(b);
-        return;
-    }
-    bool match = (b->res_revision == b->revision);
-    sftp_job_kind kind = b->res_kind;
-    bool ok = b->res_ok;
-    tf_sftp_listing list = b->res_listing;
-    memset(&b->res_listing, 0, sizeof b->res_listing);
-    char msg[256], err[256];
-    snprintf(msg, sizeof msg, "%s", b->res_msg);
-    snprintf(err, sizeof err, "%s", b->res_err);
-    b->has_result = false;
-    res_unlock(b);
-
-    if (!match) {
-        tf_sftp_listing_free(&list);
-        return;
-    }
-    b->busy = false;
-    b->transfer_busy = false;
-
-    if (!ok) {
-        snprintf(b->error_msg, sizeof b->error_msg, "%s", err[0] ? err : "SFTP operation failed");
+    tf_sftp_job *job = b->job;
+    if (!job || !tf_file_job_result(job->worker)) return;
+    b->job = NULL;
+    sftp_job_kind kind = job->kind;
+    if (!job->ok) {
+        snprintf(b->error_msg, sizeof b->error_msg, "%s", job->err[0] ? job->err : "SFTP operation failed");
         snprintf(b->path_input, sizeof b->path_input, "%s", b->directory);
-        tf_sftp_listing_free(&list);
+        tf_sftp_job_release(job);
         return;
     }
 
     b->error_msg[0] = '\0';
     if (kind == SFTP_JOB_LIST) {
+        tf_sftp_listing list = job->listing;
+        job->listing = (tf_sftp_listing){0};
         bool same_dir = (strcmp(b->directory, list.directory) == 0);
         char prev_name[256] = {0};
         if (same_dir && b->selected_index >= 0 && b->selected_index < b->listing.count) {
@@ -406,12 +318,12 @@ static void poll_result(tf_sftp_browser *b) {
         snprintf(b->status_msg, sizeof b->status_msg, "%d %s",
                  b->listing.count, b->listing.count == 1 ? "item" : "items");
     } else {
-        tf_sftp_listing_free(&list);
-        snprintf(b->status_msg, sizeof b->status_msg, "%s", msg);
+        snprintf(b->status_msg, sizeof b->status_msg, "%s", job->msg);
         if (kind != SFTP_JOB_DOWNLOAD && b->directory[0]) {
             navigate_to(b, b->directory);
         }
     }
+    tf_sftp_job_release(job);
 }
 
 static bool sftp_file_dialog(cui_ctx *ui, app_file_dialog_kind kind, const char *title,
@@ -457,7 +369,7 @@ static bool pick_unique_download_dest(const char *dl_dir, const char *name, bool
 }
 
 static void start_download_selected(tf_sftp_browser *b) {
-    if (b->busy || b->selected_index < 0 || b->selected_index >= b->listing.count) return;
+    if (b->job || b->selected_index < 0 || b->selected_index >= b->listing.count) return;
     const tf_sftp_entry *e = &b->listing.entries[b->selected_index];
     char rpath[1024];
     if (!tf_sftp_child_path(b->directory, e->name, rpath, sizeof rpath)) return;
@@ -475,7 +387,7 @@ static void start_download_selected(tf_sftp_browser *b) {
 }
 
 static void open_entry(tf_sftp_browser *b, int idx, const tf_sftp_browser_hooks *hooks, void *hook_user) {
-    if (b->busy || idx < 0 || idx >= b->listing.count) return;
+    if (b->job || idx < 0 || idx >= b->listing.count) return;
     const tf_sftp_entry *e = &b->listing.entries[idx];
     char rpath[1024];
     if (!tf_sftp_child_path(b->directory, e->name, rpath, sizeof rpath)) return;
@@ -573,7 +485,6 @@ void tf_sftp_browser_draw(tf_sftp_browser *b, cui_ctx *ui, tf_ssh_icon_cache *ic
                           const tf_sftp_browser_hooks *hooks, void *hook_user) {
     if (!b || !b->open || !ui) return;
     poll_result(b);
-    if (b->transfer_busy) cui_request_wakeup(ui, 0.1f);
     if (b->ctx_open && (b->ctx_index < 0 || b->ctx_index >= b->listing.count)) {
         b->ctx_open = false;
     }
@@ -582,7 +493,7 @@ void tf_sftp_browser_draw(tf_sftp_browser *b, cui_ctx *ui, tf_ssh_icon_cache *ic
     if (b->pending_dialog != 0) {
         int dlg = b->pending_dialog;
         b->pending_dialog = 0;
-        if (dlg == 2 && !b->busy && b->directory[0]) {
+        if (dlg == 2 && !b->job && b->directory[0]) {
             char local_path[4096];
             if (sftp_file_dialog(ui, APP_FILE_OPEN, "Upload file to remote folder",
                                  NULL, NULL, local_path, sizeof local_path)) {
@@ -631,26 +542,26 @@ void tf_sftp_browser_draw(tf_sftp_browser *b, cui_ctx *ui, tf_ssh_icon_cache *ic
     cui_row(ui, .width = CUI_FILL, .gap = 4, .align = CUI_ALIGN_CENTER) {
         bool at_root = (!b->directory[0] || strcmp(b->directory, "/") == 0);
         if (cui_icon_button(ui, CUI_ICON_CHEVRON_UP, .size = CUI_SIZE_SM,
-                            .disabled = b->busy || at_root, .tooltip = "Parent folder")) {
+                            .disabled = b->job || at_root, .tooltip = "Parent folder")) {
             char parent[1024];
             if (tf_sftp_parent_path(b->directory, parent, sizeof parent)) navigate_to(b, parent);
         }
         int pfl = cui_input(ui, "sftp-path", b->path_input, sizeof b->path_input,
                             .placeholder = "/remote/path", .width = CUI_GROW(1), .size = CUI_SIZE_SM);
-        if ((pfl & CUI_SUBMITTED) && !b->busy) navigate_to(b, b->path_input);
+        if ((pfl & CUI_SUBMITTED) && !b->job) navigate_to(b, b->path_input);
 
         if (cui_icon_button(ui, CUI_ICON_REFRESH_CW, .size = CUI_SIZE_SM,
-                            .disabled = b->busy, .tooltip = "Refresh folder")) {
+                            .disabled = b->job != NULL, .tooltip = "Refresh folder")) {
             navigate_to(b, b->path_input[0] ? b->path_input : b->directory);
         }
         if (cui_icon_button(ui, CUI_ICON_UPLOAD, .size = CUI_SIZE_SM,
-                            .disabled = b->busy || !b->directory[0], .tooltip = "Upload file…")) {
+                            .disabled = b->job || !b->directory[0], .tooltip = "Upload file…")) {
             b->ctx_open = false;
             b->pending_dialog = 2;
             cui_request_redraw(ui);
         }
         if (cui_icon_button(ui, CUI_ICON_ELLIPSIS, .size = CUI_SIZE_SM,
-                            .disabled = b->busy || !b->directory[0], .tooltip = "More actions")) {
+                            .disabled = b->job || !b->directory[0], .tooltip = "More actions")) {
             b->ctx_open = false;
             cui_popover_toggle(ui, "sftp-actions");
         }
@@ -689,26 +600,26 @@ void tf_sftp_browser_draw(tf_sftp_browser *b, cui_ctx *ui, tf_ssh_icon_cache *ic
                     if (sftp_ctx_row(ui, "sftp-act-open",
                                      is_dir_like ? CUI_ICON_FOLDER_OPEN : CUI_ICON_PENCIL,
                                      is_dir_like ? "Open" : "Edit",
-                                     b->busy, amp, aclick, hover_bg, fg, fg_dis)) {
+                                     b->job != NULL, amp, aclick, hover_bg, fg, fg_dis)) {
                         close_sftp_actions = true;
                         open_entry(b, b->selected_index, hooks, hook_user);
                     }
                     if (sftp_ctx_row(ui, "sftp-act-dl", CUI_ICON_DOWNLOAD, "Download",
-                                     b->busy, amp, aclick, hover_bg, fg, fg_dis)) {
+                                     b->job != NULL, amp, aclick, hover_bg, fg, fg_dis)) {
                         close_sftp_actions = true;
                         start_download_selected(b);
                     }
                     sftp_ctx_sep(ui, sep_col);
                 }
                 if (sftp_ctx_row(ui, "sftp-act-newfile", CUI_ICON_FILE_TEXT, "New file…",
-                                 b->busy, amp, aclick, hover_bg, fg, fg_dis)) {
+                                 b->job != NULL, amp, aclick, hover_bg, fg, fg_dis)) {
                     close_sftp_actions = true;
                     b->modal = SFTP_MODAL_NEW_FILE;
                     b->modal_input[0] = '\0';
                     b->modal_error[0] = '\0';
                 }
                 if (sftp_ctx_row(ui, "sftp-act-newdir", CUI_ICON_FOLDER, "New folder…",
-                                 b->busy, amp, aclick, hover_bg, fg, fg_dis)) {
+                                 b->job != NULL, amp, aclick, hover_bg, fg, fg_dis)) {
                     close_sftp_actions = true;
                     b->modal = SFTP_MODAL_NEW_DIR;
                     b->modal_input[0] = '\0';
@@ -716,7 +627,7 @@ void tf_sftp_browser_draw(tf_sftp_browser *b, cui_ctx *ui, tf_ssh_icon_cache *ic
                 }
                 if (has_sel) {
                     if (sftp_ctx_row(ui, "sftp-act-ren", CUI_ICON_SQUARE_PEN, "Rename…",
-                                     b->busy, amp, aclick, hover_bg, fg, fg_dis)) {
+                                     b->job != NULL, amp, aclick, hover_bg, fg, fg_dis)) {
                         close_sftp_actions = true;
                         b->modal = SFTP_MODAL_RENAME;
                         snprintf(b->modal_input, sizeof b->modal_input, "%s", se->name);
@@ -725,7 +636,7 @@ void tf_sftp_browser_draw(tf_sftp_browser *b, cui_ctx *ui, tf_ssh_icon_cache *ic
                     }
                     sftp_ctx_sep(ui, sep_col);
                     if (sftp_ctx_row(ui, "sftp-act-del", CUI_ICON_TRASH_2, "Delete…",
-                                     b->busy, amp, aclick, hover_bg, fg_del, fg_dis)) {
+                                     b->job != NULL, amp, aclick, hover_bg, fg_del, fg_dis)) {
                         close_sftp_actions = true;
                         b->modal = SFTP_MODAL_DELETE;
                         snprintf(b->modal_input, sizeof b->modal_input, "%s", se->name);
@@ -803,7 +714,7 @@ void tf_sftp_browser_draw(tf_sftp_browser *b, cui_ctx *ui, tf_ssh_icon_cache *ic
                 select_visible_step(b, 2, ui, list_r.h);
             } else if (cui_key_pressed(ui, CUI_KEY_BACKSPACE)) {
                 bool at_root = (!b->directory[0] || strcmp(b->directory, "/") == 0);
-                if (!b->busy && !at_root) {
+                if (!b->job && !at_root) {
                     cui_key_consume(ui, CUI_KEY_BACKSPACE);
                     char parent[1024];
                     if (tf_sftp_parent_path(b->directory, parent, sizeof parent)) navigate_to(b, parent);
@@ -881,7 +792,7 @@ void tf_sftp_browser_draw(tf_sftp_browser *b, cui_ctx *ui, tf_ssh_icon_cache *ic
             }
             cui_pop_id(ui);
         }
-        if (!b->busy && shown == 0) {
+        if (!b->job && shown == 0) {
             cui_muted(ui, b->listing.count == 0 ? "This folder is empty" : "No matching files");
         }
     }
@@ -889,7 +800,7 @@ void tf_sftp_browser_draw(tf_sftp_browser *b, cui_ctx *ui, tf_ssh_icon_cache *ic
     if (open_idx >= 0) open_entry(b, open_idx, hooks, hook_user);
 
     /* External OS file drop onto SFTP file list -> upload */
-    if (!b->busy && b->directory[0] && over_list && cui_dropped_file_count(ui) > 0) {
+    if (!b->job && b->directory[0] && over_list && cui_dropped_file_count(ui) > 0) {
         int n = cui_dropped_file_count(ui);
         const char *paths[64];
         if (n > 64) n = 64;
@@ -902,10 +813,10 @@ void tf_sftp_browser_draw(tf_sftp_browser *b, cui_ctx *ui, tf_ssh_icon_cache *ic
     if (b->error_msg[0]) {
         cui_text(ui, b->error_msg, .size = 12.0f, .color = CUI_COLOR_DANGER);
     }
-    if (b->transfer_busy) {
+    if (b->job && b->job->progress) {
         char plbl[256] = {0};
         int pct = 0;
-        tf_sftp_progress_read(b->progress, plbl, sizeof plbl, &pct, NULL, NULL);
+        tf_sftp_progress_read(b->job->progress, plbl, sizeof plbl, &pct, NULL, NULL);
         cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
             cui_progress(ui, (float)pct / 100.0f, .width = CUI_GROW(1));
             cui_textf(ui, "%d%%", pct);
@@ -914,7 +825,7 @@ void tf_sftp_browser_draw(tf_sftp_browser *b, cui_ctx *ui, tf_ssh_icon_cache *ic
             }
         }
         if (plbl[0]) cui_text(ui, plbl, .size = 11.0f, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
-    } else if (b->busy) {
+    } else if (b->job) {
         cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
             cui_spinner(ui, 14.0f);
             cui_muted(ui, b->status_msg[0] ? b->status_msg : "Working…");
@@ -989,18 +900,18 @@ void tf_sftp_browser_draw(tf_sftp_browser *b, cui_ctx *ui, tf_ssh_icon_cache *ic
             if (sftp_ctx_row(ui, "sftp-ctx-open",
                              is_dir_like ? CUI_ICON_FOLDER_OPEN : CUI_ICON_PENCIL,
                              is_dir_like ? "Open" : "Edit",
-                             b->busy, mp, left_click, hover_bg, fg, fg_dis)) {
+                             b->job != NULL, mp, left_click, hover_bg, fg, fg_dis)) {
                 open_entry(b, b->ctx_index, hooks, hook_user);
                 close_ctx = true;
             }
             if (sftp_ctx_row(ui, "sftp-ctx-dl", CUI_ICON_DOWNLOAD, "Download",
-                             b->busy, mp, left_click, hover_bg, fg, fg_dis)) {
+                             b->job != NULL, mp, left_click, hover_bg, fg, fg_dis)) {
                 b->selected_index = b->ctx_index;
                 start_download_selected(b);
                 close_ctx = true;
             }
             if (sftp_ctx_row(ui, "sftp-ctx-ren", CUI_ICON_SQUARE_PEN, "Rename…",
-                             b->busy, mp, left_click, hover_bg, fg, fg_dis)) {
+                             b->job != NULL, mp, left_click, hover_bg, fg, fg_dis)) {
                 b->modal = SFTP_MODAL_RENAME;
                 snprintf(b->modal_input, sizeof b->modal_input, "%s", ce->name);
                 tf_sftp_child_path(b->directory, ce->name, b->modal_target, sizeof b->modal_target);
@@ -1009,7 +920,7 @@ void tf_sftp_browser_draw(tf_sftp_browser *b, cui_ctx *ui, tf_ssh_icon_cache *ic
             }
             sftp_ctx_sep(ui, sep_col);
             if (sftp_ctx_row(ui, "sftp-ctx-del", CUI_ICON_TRASH_2, "Delete…",
-                             b->busy, mp, left_click, hover_bg, fg_del, fg_dis)) {
+                             b->job != NULL, mp, left_click, hover_bg, fg_del, fg_dis)) {
                 b->modal = SFTP_MODAL_DELETE;
                 snprintf(b->modal_input, sizeof b->modal_input, "%s", ce->name);
                 tf_sftp_child_path(b->directory, ce->name, b->modal_target, sizeof b->modal_target);
@@ -1067,4 +978,5 @@ void tf_sftp_browser_draw(tf_sftp_browser *b, cui_ctx *ui, tf_ssh_icon_cache *ic
         }
         if (!mopen) b->modal = SFTP_MODAL_NONE;
     }
+    if (b->job) cui_request_wakeup(ui, 0.05f);
 }

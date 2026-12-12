@@ -9,14 +9,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _WIN32
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  include <windows.h>
-#else
-#  include <pthread.h>
-#endif
 
 static uint64_t g_next_pane_uid = 1;
 
@@ -219,7 +211,6 @@ tf_pane *tf_pane_create_ssh(const tf_ssh_profile *profile, const char *remote_di
     }
     tf_host_key_recovery_init(&pane->host_key_recovery);
     pane->browser = tf_sftp_browser_create(profile);
-    pane->transfer_progress = tf_sftp_progress_create();
 
     tf_ssh_command cmd;
     char err[256] = {0};
@@ -266,15 +257,8 @@ tf_pane *tf_pane_create_ssh(const tf_ssh_profile *profile, const char *remote_di
 void tf_pane_destroy(tf_pane *pane) {
     if (!pane) return;
     pane->closed_cleanly = true;
-    pane->transfer_rev++;
-    if (pane->browser) {
-        tf_sftp_browser_destroy(pane->browser);
-        pane->browser = NULL;
-    }
-    if (pane->transfer_progress) {
-        tf_sftp_progress_destroy(pane->transfer_progress);
-        pane->transfer_progress = NULL;
-    }
+    tf_sftp_job_release(pane->transfer);
+    tf_sftp_browser_destroy(pane->browser);
     if (pane->session) {
         cui_vterm_destroy(pane->session);
         pane->session = NULL;
@@ -289,6 +273,8 @@ void tf_pane_configure_ssh(tf_pane *pane, const tf_ssh_profile *profile) {
     if (!profile) {
         pane->has_ssh_profile = false;
         pane->reconnect_at = 0.0;
+        tf_sftp_job_release(pane->transfer);
+        pane->transfer = NULL;
         if (pane->browser) {
             tf_sftp_browser_destroy(pane->browser);
             pane->browser = NULL;
@@ -357,58 +343,9 @@ bool tf_pane_reconnect_ssh(tf_pane *pane) {
     return ok;
 }
 
-typedef struct {
-    tf_pane *pane;
-    tf_sftp_conn *conn;
-    tf_sftp_progress *progress;
-    uint64_t rev;
-    bool is_upload;
-    char remote_path[1024];
-    char local_dest[1024];
-    char **paths;
-    int path_count;
-} pane_xfer_args;
-
-#ifdef _WIN32
-static DWORD WINAPI pane_xfer_worker(LPVOID param) {
-#else
-static void *pane_xfer_worker(void *param) {
-#endif
-    pane_xfer_args *a = (pane_xfer_args *)param;
-    char err[256] = {0};
-    bool ok = false;
-    if (a->is_upload) {
-        ok = tf_sftp_upload(a->conn, a->remote_path, (const char *const *)a->paths, a->path_count,
-                            a->progress, err, sizeof err);
-    } else {
-        ok = tf_sftp_download_to(a->conn, a->remote_path, a->local_dest, a->progress, err, sizeof err);
-    }
-    if (a->pane->transfer_rev == a->rev) {
-        a->pane->transfer_ok = ok;
-        if (ok) {
-            snprintf(a->pane->transfer_done_msg, sizeof a->pane->transfer_done_msg,
-                     a->is_upload ? "Upload complete." : "Downloaded to %s", a->local_dest);
-        } else {
-            snprintf(a->pane->transfer_done_msg, sizeof a->pane->transfer_done_msg, "%s",
-                     err[0] ? err : "Transfer failed.");
-        }
-        a->pane->transfer_done = true;
-    }
-    cui_app *app = cui_app_current();
-    if (app) cui_app_wakeup(app);
-    for (int i = 0; i < a->path_count; ++i) free(a->paths[i]);
-    free(a->paths);
-    free(a);
-#ifdef _WIN32
-    return 0;
-#else
-    return NULL;
-#endif
-}
-
 void tf_pane_start_ssh_upload(tf_pane *pane, const char *const *local_paths, int count) {
     if (!pane || pane->kind != TF_TAB_SSH || !pane->browser || !local_paths || count <= 0) return;
-    if (pane->transfer_active) {
+    if (pane->transfer) {
         tf_pane_set_status(pane, "Another transfer is already in progress.", 3.0);
         return;
     }
@@ -417,46 +354,15 @@ void tf_pane_start_ssh_upload(tf_pane *pane, const char *const *local_paths, int
         tf_pane_set_status(pane, "Waiting for remote shell directory (OSC 7) before uploading.", 4.0);
         return;
     }
-    pane_xfer_args *a = (pane_xfer_args *)calloc(1, sizeof *a);
-    if (!a) return;
-    a->pane = pane;
-    a->conn = tf_sftp_browser_conn(pane->browser);
-    a->progress = pane->transfer_progress;
-    a->rev = ++pane->transfer_rev;
-    a->is_upload = true;
-    snprintf(a->remote_path, sizeof a->remote_path, "%s", osc7);
-    a->paths = (char **)calloc((size_t)count, sizeof(char *));
-    if (!a->paths) { free(a); return; }
-    for (int i = 0; i < count; ++i) {
-        size_t n = strlen(local_paths[i]) + 1;
-        a->paths[i] = (char *)malloc(n);
-        if (a->paths[i]) { memcpy(a->paths[i], local_paths[i], n); a->path_count++; }
-    }
-    pane->transfer_active = true;
-    pane->transfer_done = false;
+    pane->transfer = tf_sftp_transfer_start(pane->browser, osc7, NULL, local_paths, count);
+    if (!pane->transfer) { tf_pane_set_status(pane, "Couldn’t start upload.", 3.0); return; }
     pane->transfer_pct = 0;
     snprintf(pane->transfer_label, sizeof pane->transfer_label, "Uploading…");
-
-#ifdef _WIN32
-    HANDLE th = CreateThread(NULL, 0, pane_xfer_worker, a, 0, NULL);
-    if (th) CloseHandle(th);
-    else { pane->transfer_active = false; free(a); }
-#else
-    pthread_t th;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&th, &attr, pane_xfer_worker, a) != 0) {
-        pane->transfer_active = false;
-        free(a);
-    }
-    pthread_attr_destroy(&attr);
-#endif
 }
 
 void tf_pane_start_ssh_download(tf_pane *pane, const char *remote_path) {
     if (!pane || pane->kind != TF_TAB_SSH || !pane->browser || !remote_path || remote_path[0] != '/') return;
-    if (pane->transfer_active) {
+    if (pane->transfer) {
         tf_pane_set_status(pane, "Another transfer is already in progress.", 3.0);
         return;
     }
@@ -468,43 +374,21 @@ void tf_pane_start_ssh_download(tf_pane *pane, const char *remote_path) {
     const char *base = strrchr(remote_path, '/');
     base = (base && base[1]) ? base + 1 : "download";
 
-    pane_xfer_args *a = (pane_xfer_args *)calloc(1, sizeof *a);
-    if (!a) return;
-    a->pane = pane;
-    a->conn = tf_sftp_browser_conn(pane->browser);
-    a->progress = pane->transfer_progress;
-    a->rev = ++pane->transfer_rev;
-    a->is_upload = false;
-    snprintf(a->remote_path, sizeof a->remote_path, "%s", remote_path);
-    snprintf(a->local_dest, sizeof a->local_dest, "%s/%s", dl_dir, base);
-
-    pane->transfer_active = true;
-    pane->transfer_done = false;
+    char dest[1024];
+    if (snprintf(dest, sizeof dest, "%s/%s", dl_dir, base) >= (int)sizeof dest) {
+        tf_pane_set_status(pane, "Download destination path too long.", 3.0);
+        return;
+    }
+    pane->transfer = tf_sftp_transfer_start(pane->browser, remote_path, dest, NULL, 0);
+    if (!pane->transfer) { tf_pane_set_status(pane, "Couldn’t start download.", 3.0); return; }
     pane->transfer_pct = 0;
     snprintf(pane->transfer_label, sizeof pane->transfer_label, "Downloading %s…", base);
-
-#ifdef _WIN32
-    HANDLE th = CreateThread(NULL, 0, pane_xfer_worker, a, 0, NULL);
-    if (th) CloseHandle(th);
-    else { pane->transfer_active = false; free(a); }
-#else
-    pthread_t th;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&th, &attr, pane_xfer_worker, a) != 0) {
-        pane->transfer_active = false;
-        free(a);
-    }
-    pthread_attr_destroy(&attr);
-#endif
 }
 
 void tf_pane_cancel_transfer(tf_pane *pane) {
-    if (!pane || !pane->transfer_active) return;
-    pane->transfer_rev++;
-    pane->transfer_active = false;
-    pane->transfer_done = false;
+    if (!pane || !pane->transfer) return;
+    tf_sftp_job_release(pane->transfer);
+    pane->transfer = NULL;
     if (pane->browser) tf_sftp_conn_cancel(tf_sftp_browser_conn(pane->browser));
     tf_pane_set_status(pane, "Transfer cancelled.", 3.0);
 }
@@ -814,7 +698,7 @@ static void inspect_selection_text(const tf_pane *pane, const char *sel, pane_se
                                               info->resolved_path, sizeof info->resolved_path);
     info->caps.can_edit = info->has_path;
     info->caps.can_download = (pane->kind == TF_TAB_SSH) && running &&
-                              !pane->transfer_active && info->has_path;
+                              !pane->transfer && info->has_path;
 
     char cleaned[1024] = {0};
     if (tf_selected_path_clean(sel, cleaned, sizeof cleaned)) {
@@ -966,16 +850,13 @@ void tf_pane_draw(tf_pane *pane, cui_ctx *ui, const app_settings *settings,
     pane->clicked_this_frame = false;
 
     /* Poll terminal-initiated SFTP transfer progress / completion */
-    if (pane->transfer_active) {
-        if (pane->transfer_done) {
-            pane->transfer_active = false;
-            pane->transfer_done = false;
-            tf_pane_set_status(pane, pane->transfer_done_msg, 5.0);
-        } else {
-            tf_sftp_progress_read(pane->transfer_progress,
-                                  pane->transfer_label, sizeof pane->transfer_label,
-                                  &pane->transfer_pct, NULL, NULL);
-            cui_request_wakeup(ui, 0.1f);
+    if (pane->transfer) {
+        const char *msg = tf_sftp_transfer_poll(pane->transfer, pane->transfer_label,
+                                                sizeof pane->transfer_label, &pane->transfer_pct);
+        if (msg) {
+            tf_pane_set_status(pane, msg, 5.0);
+            tf_sftp_job_release(pane->transfer);
+            pane->transfer = NULL;
         }
     }
 
@@ -1313,7 +1194,7 @@ void tf_pane_draw(tf_pane *pane, cui_ctx *ui, const app_settings *settings,
     if (timer_active) {
         cui_request_wakeup(ui, (float)(pane->status_until - now) + 0.05f);
     }
-    bool show_bar = pane->status_hovered || timer_active || pane->transfer_active || !r.running;
+    bool show_bar = pane->status_hovered || timer_active || pane->transfer || !r.running;
 
     if (show_bar) {
         cui_box_begin(ui, &(cui_box){
@@ -1333,7 +1214,8 @@ void tf_pane_draw(tf_pane *pane, cui_ctx *ui, const app_settings *settings,
             .border_color = CUI_COLOR_BORDER,
             .border = 1.0f,
         });
-        if (pane->transfer_active) {
+        if (pane->transfer) {
+            cui_request_wakeup(ui, 0.1f);
             cui_progress(ui, (float)pane->transfer_pct / 100.0f, .width = CUI_PX(96));
             cui_textf(ui, "%d%%", pane->transfer_pct);
             if (pane->transfer_label[0]) cui_muted(ui, pane->transfer_label);

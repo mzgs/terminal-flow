@@ -70,14 +70,9 @@ struct tf_pane {
     bool status_hovered;
 
     /* Transfer progress (SFTP upload/download from terminal drag-drop / selection Download) */
-    bool transfer_active;
+    tf_sftp_job *transfer;
     int transfer_pct;
     char transfer_label[128];
-    tf_sftp_progress *transfer_progress;
-    uint64_t transfer_rev;
-    bool transfer_done;
-    bool transfer_ok;
-    char transfer_done_msg[256];
 
     /* Runtime frame feedback */
     int last_cols;

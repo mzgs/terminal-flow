@@ -3,6 +3,7 @@
 #endif
 
 #include "file_editor.h"
+#include "file_job.h"
 #include "aead_gcm.h"
 #include "platform.h"
 #include <cui/cui_app.h>
@@ -18,7 +19,6 @@
 #  include <windows.h>
 #else
 #  include <fcntl.h>
-#  include <pthread.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
@@ -301,17 +301,16 @@ typedef enum {
 struct tf_file_editor {
     bool open;
     bool remote;
-    bool busy;
+    tf_file_job *job;
     bool load_failed;
     bool dirty;
     bool confirm_discard;
-    uint64_t revision;
 
     char path[1024];
     char lang[32];
     tf_line_ending eol;
     tf_ssh_profile ssh_profile;
-    tf_sftp_conn *sftp_conn; /* borrowed from tab's browser while open */
+    tf_sftp_conn *sftp_conn;
 
     /* Editable NUL-terminated LF buffer for cui_code_editor */
     char *buf;
@@ -321,24 +320,13 @@ struct tf_file_editor {
     size_t original_len;
 
     char error_msg[256];
-
-#ifdef _WIN32
-    CRITICAL_SECTION lock;
-#else
-    pthread_mutex_t lock;
-#endif
-    bool has_res;
-    uint64_t res_rev;
-    ed_job_kind res_kind;
-    bool res_ok;
-    uint8_t *res_bytes;
-    size_t res_len;
-    char res_err[256];
 };
 
 typedef struct {
-    tf_file_editor *ed;
-    uint64_t rev;
+    bool ok;
+    uint8_t *bytes;
+    size_t len;
+    char err[256];
     ed_job_kind kind;
     bool remote;
     tf_sftp_conn *conn;
@@ -349,54 +337,40 @@ typedef struct {
     size_t orig_len;
 } ed_worker_args;
 
-static void ed_lock(tf_file_editor *ed) {
-#ifdef _WIN32
-    EnterCriticalSection(&ed->lock);
-#else
-    pthread_mutex_lock(&ed->lock);
-#endif
+static void ed_job_free(void *param) {
+    ed_worker_args *a = param;
+    free(a->save_bytes);
+    free(a->orig_bytes);
+    free(a->bytes);
+    free(a);
 }
 
-static void ed_unlock(tf_file_editor *ed) {
-#ifdef _WIN32
-    LeaveCriticalSection(&ed->lock);
-#else
-    pthread_mutex_unlock(&ed->lock);
-#endif
-}
-
-#ifdef _WIN32
-static DWORD WINAPI ed_worker_proc(LPVOID param) {
-#else
-static void *ed_worker_proc(void *param) {
-#endif
-    ed_worker_args *a = (ed_worker_args *)param;
-    tf_file_editor *ed = a->ed;
+static void ed_worker_proc(void *param) {
+    ed_worker_args *a = param;
     bool ok = false;
     uint8_t *bytes = NULL;
     size_t len = 0;
-    char err[256] = {0};
 
     if (a->kind == ED_JOB_LOAD) {
         if (a->remote) {
-            ok = tf_sftp_read_file(a->conn, a->path, TF_EDITOR_REMOTE_LIMIT, &bytes, &len, NULL, err, sizeof err);
+            ok = tf_sftp_read_file(a->conn, a->path, TF_EDITOR_REMOTE_LIMIT, &bytes, &len, NULL, a->err, sizeof a->err);
         } else {
-            ok = read_local_regular(a->path, TF_EDITOR_LOCAL_LIMIT, &bytes, &len, NULL, err, sizeof err);
+            ok = read_local_regular(a->path, TF_EDITOR_LOCAL_LIMIT, &bytes, &len, NULL, a->err, sizeof a->err);
         }
         if (ok && !tf_editor_is_valid_text(bytes, len)) {
             free(bytes);
             bytes = NULL;
             len = 0;
             ok = false;
-            snprintf(err, sizeof err, "Only UTF-8 plain text files can be opened in the editor.");
+            snprintf(a->err, sizeof a->err, "Only UTF-8 plain text files can be opened in the editor.");
         }
     } else {
         if (a->remote) {
             ok = tf_sftp_save_file(a->conn, a->path, a->save_bytes, a->save_len,
-                                   a->orig_bytes, a->orig_len, TF_EDITOR_REMOTE_LIMIT, err, sizeof err);
+                                   a->orig_bytes, a->orig_len, TF_EDITOR_REMOTE_LIMIT, a->err, sizeof a->err);
         } else {
             ok = tf_editor_save_local_atomic(a->path, a->save_bytes, a->save_len,
-                                             a->orig_bytes, a->orig_len, err, sizeof err);
+                                             a->orig_bytes, a->orig_len, a->err, sizeof a->err);
         }
         if (ok) {
             bytes = a->save_bytes;
@@ -405,40 +379,15 @@ static void *ed_worker_proc(void *param) {
         }
     }
 
-    ed_lock(ed);
-    if (a->rev == ed->revision) {
-        free(ed->res_bytes);
-        ed->has_res = true;
-        ed->res_rev = a->rev;
-        ed->res_kind = a->kind;
-        ed->res_ok = ok;
-        ed->res_bytes = bytes;
-        ed->res_len = len;
-        snprintf(ed->res_err, sizeof ed->res_err, "%s", err);
-    } else {
-        free(bytes);
-    }
-    ed_unlock(ed);
-
-    cui_app *app = cui_app_current();
-    if (app) cui_app_wakeup(app);
-
-    free(a->save_bytes);
-    free(a->orig_bytes);
-    free(a);
-#ifdef _WIN32
-    return 0;
-#else
-    return NULL;
-#endif
+    a->ok = ok;
+    a->bytes = bytes;
+    a->len = len;
 }
 
 static bool ed_spawn(tf_file_editor *ed, ed_job_kind kind,
                      const uint8_t *save_bytes, size_t save_len) {
     ed_worker_args *a = (ed_worker_args *)calloc(1, sizeof *a);
     if (!a) return false;
-    a->ed = ed;
-    a->rev = ++ed->revision;
     a->kind = kind;
     a->remote = ed->remote;
     a->conn = ed->sftp_conn;
@@ -447,9 +396,7 @@ static bool ed_spawn(tf_file_editor *ed, ed_job_kind kind,
         a->save_bytes = (uint8_t *)malloc(save_len + 1);
         a->orig_bytes = (uint8_t *)malloc(ed->original_len + 1);
         if (!a->save_bytes || !a->orig_bytes) {
-            free(a->save_bytes);
-            free(a->orig_bytes);
-            free(a);
+            ed_job_free(a);
             return false;
         }
         if (save_len > 0) memcpy(a->save_bytes, save_bytes, save_len);
@@ -459,47 +406,30 @@ static bool ed_spawn(tf_file_editor *ed, ed_job_kind kind,
         a->orig_bytes[ed->original_len] = 0;
         a->orig_len = ed->original_len;
     }
-    ed->busy = true;
     ed->error_msg[0] = '\0';
-
-#ifdef _WIN32
-    HANDLE th = CreateThread(NULL, 0, ed_worker_proc, a, 0, NULL);
-    if (!th) { free(a->save_bytes); free(a->orig_bytes); free(a); ed->busy = false; return false; }
-    CloseHandle(th);
-#else
-    pthread_t th;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    int rc = pthread_create(&th, &attr, ed_worker_proc, a);
-    pthread_attr_destroy(&attr);
-    if (rc != 0) { free(a->save_bytes); free(a->orig_bytes); free(a); ed->busy = false; return false; }
-#endif
-    return true;
+    ed->job = tf_file_job_start(a->conn, a, ed_worker_proc, ed_job_free);
+    return ed->job != NULL;
 }
 
 tf_file_editor *tf_file_editor_create(void) {
-    tf_file_editor *ed = (tf_file_editor *)calloc(1, sizeof *ed);
-    if (!ed) return NULL;
-#ifdef _WIN32
-    InitializeCriticalSection(&ed->lock);
-#else
-    pthread_mutex_init(&ed->lock, NULL);
-#endif
-    return ed;
+    return calloc(1, sizeof(tf_file_editor));
+}
+
+static void close_editor(tf_file_editor *ed) {
+    tf_file_job_release(ed->job);
+    ed->job = NULL;
+    tf_sftp_conn_destroy(ed->sftp_conn);
+    ed->sftp_conn = NULL;
+    ed->open = false;
+    ed->dirty = false;
+    ed->confirm_discard = false;
+    free(ed->buf); ed->buf = NULL; ed->cap = 0;
+    free(ed->original); ed->original = NULL; ed->original_len = 0;
 }
 
 void tf_file_editor_destroy(tf_file_editor *ed) {
     if (!ed) return;
-    ed->revision++;
-    free(ed->buf);
-    free(ed->original);
-    free(ed->res_bytes);
-#ifdef _WIN32
-    DeleteCriticalSection(&ed->lock);
-#else
-    pthread_mutex_destroy(&ed->lock);
-#endif
+    close_editor(ed);
     free(ed);
 }
 
@@ -508,7 +438,7 @@ bool tf_file_editor_is_dirty(const tf_file_editor *ed) { return ed && ed->open &
 
 bool tf_file_editor_prevent_close(tf_file_editor *ed) {
     if (!ed || !ed->open) return false;
-    if (ed->busy) return true;
+    if (ed->job) return true;
     if (ed->dirty) {
         ed->confirm_discard = true;
         return true;
@@ -536,9 +466,10 @@ static bool open_common(tf_file_editor *ed, bool remote, const tf_ssh_profile *p
     snprintf(ed->lang, sizeof ed->lang, "%s", tf_editor_detect_lang(path));
     ed->eol = TF_EOL_LF;
     if (remote && profile) ed->ssh_profile = *profile;
-    ed->sftp_conn = remote ? conn : NULL;
-
-    return ed_spawn(ed, ED_JOB_LOAD, NULL, 0);
+    ed->sftp_conn = remote ? tf_sftp_conn_share(conn) : NULL;
+    if (ed_spawn(ed, ED_JOB_LOAD, NULL, 0)) return true;
+    close_editor(ed);
+    return false;
 }
 
 bool tf_file_editor_open_local(tf_file_editor *ed, const char *path) {
@@ -573,19 +504,8 @@ void tf_file_editor_open_picker(tf_file_editor *ed) {
     if (ok) tf_file_editor_open_local(ed, path);
 }
 
-static void close_editor(tf_file_editor *ed) {
-    ed->revision++;
-    ed->open = false;
-    ed->busy = false;
-    ed->dirty = false;
-    ed->confirm_discard = false;
-    ed->sftp_conn = NULL;
-    free(ed->buf); ed->buf = NULL; ed->cap = 0;
-    free(ed->original); ed->original = NULL; ed->original_len = 0;
-}
-
 static void trigger_save(tf_file_editor *ed) {
-    if (!ed || !ed->open || ed->busy || ed->load_failed || !ed->dirty || !ed->buf) return;
+    if (!ed || !ed->open || ed->job || ed->load_failed || !ed->dirty || !ed->buf) return;
     size_t enc_len = 0;
     uint8_t *enc = tf_editor_encode_eol(ed->buf, strlen(ed->buf), ed->eol, &enc_len);
     if (!enc) return;
@@ -595,30 +515,24 @@ static void trigger_save(tf_file_editor *ed) {
         snprintf(ed->error_msg, sizeof ed->error_msg, "File exceeds maximum editor size limit.");
         return;
     }
-    ed_spawn(ed, ED_JOB_SAVE, enc, enc_len);
+    if (!ed_spawn(ed, ED_JOB_SAVE, enc, enc_len))
+        snprintf(ed->error_msg, sizeof ed->error_msg, "Couldn’t start saving file.");
     free(enc);
 }
 
 static void poll_editor_result(tf_file_editor *ed) {
-    ed_lock(ed);
-    if (!ed->has_res) { ed_unlock(ed); return; }
-    bool match = (ed->res_rev == ed->revision);
-    ed_job_kind kind = ed->res_kind;
-    bool ok = ed->res_ok;
-    uint8_t *bytes = ed->res_bytes;
-    size_t len = ed->res_len;
-    ed->res_bytes = NULL;
-    ed->res_len = 0;
-    char err[256];
-    snprintf(err, sizeof err, "%s", ed->res_err);
-    ed->has_res = false;
-    ed_unlock(ed);
-
-    if (!match) { free(bytes); return; }
-    ed->busy = false;
+    ed_worker_args *a = tf_file_job_result(ed->job);
+    if (!a) return;
+    ed_job_kind kind = a->kind;
+    bool ok = a->ok;
+    uint8_t *bytes = a->bytes;
+    size_t len = a->len;
+    a->bytes = NULL;
+    if (!ok) snprintf(ed->error_msg, sizeof ed->error_msg, "%s", a->err[0] ? a->err : "File operation failed.");
+    tf_file_job_release(ed->job);
+    ed->job = NULL;
     if (!ok) {
         free(bytes);
-        snprintf(ed->error_msg, sizeof ed->error_msg, "%s", err[0] ? err : "File operation failed.");
         if (kind == ED_JOB_LOAD) ed->load_failed = true;
         return;
     }
@@ -657,7 +571,7 @@ void tf_file_editor_draw(tf_file_editor *ed, cui_ctx *ui) {
     poll_editor_result(ed);
 
     /* Ensure headroom in editing buffer so cui_code_editor doesn't refuse keystrokes */
-    if (ed->buf && !ed->busy && !ed->load_failed) {
+    if (ed->buf && !ed->job && !ed->load_failed) {
         size_t cur_len = strlen(ed->buf);
         size_t limit = ed->remote ? TF_EDITOR_REMOTE_LIMIT : TF_EDITOR_LOCAL_LIMIT;
         if (cur_len + 4096 >= ed->cap && ed->cap < limit) {
@@ -689,7 +603,7 @@ void tf_file_editor_draw(tf_file_editor *ed, cui_ctx *ui) {
     }
 
     bool mopen = true;
-    cui_dialog(ui, fname, &mopen, .width = dlg_w, .persistent = ed->busy) {
+    cui_dialog(ui, fname, &mopen, .width = dlg_w, .persistent = ed->job != NULL) {
         /* Header: path + live stats */
         size_t cur_len = ed->buf ? strlen(ed->buf) : 0;
         size_t line_count = 1;
@@ -700,7 +614,7 @@ void tf_file_editor_draw(tf_file_editor *ed, cui_ctx *ui) {
             }
         }
         const char *eol_str = ed->eol == TF_EOL_CRLF ? "CRLF" : (ed->eol == TF_EOL_CR ? "CR" : "LF");
-        const char *state_str = ed->busy ? "Working…"
+        const char *state_str = ed->job ? "Working…"
                               : ed->load_failed ? "File unavailable"
                               : ed->dirty ? "Unsaved" : "Saved";
         char meta[192];
@@ -723,8 +637,8 @@ void tf_file_editor_draw(tf_file_editor *ed, cui_ctx *ui) {
                                                         .lang = ed->lang,
                                                         .width = CUI_FILL,
                                                         .height = ed_h,
-                                                        .read_only = ed->busy || ed->load_failed);
-            if (cr.changed && !ed->busy && !ed->load_failed) {
+                                                        .read_only = ed->job || ed->load_failed);
+            if (cr.changed && !ed->job && !ed->load_failed) {
                 /* Compare encoded bytes against original baseline so undo restores clean state */
                 size_t elen = 0;
                 uint8_t *enc = tf_editor_encode_eol(ed->buf, strlen(ed->buf), ed->eol, &elen);
@@ -750,13 +664,13 @@ void tf_file_editor_draw(tf_file_editor *ed, cui_ctx *ui) {
                     close_editor(ed);
                 }
             } else {
-                if (cui_button(ui, "Cancel", .variant = CUI_BUTTON_GHOST, .disabled = ed->busy)) {
+                if (cui_button(ui, "Cancel", .variant = CUI_BUTTON_GHOST, .disabled = ed->job != NULL)) {
                     if (ed->dirty) ed->confirm_discard = true;
                     else close_editor(ed);
                 }
                 if (cui_button(ui, "Save", .icon = CUI_ICON_SAVE,
                                .variant = CUI_BUTTON_PRIMARY,
-                               .disabled = ed->busy || ed->load_failed || !ed->dirty)) {
+                               .disabled = ed->job || ed->load_failed || !ed->dirty)) {
                     trigger_save(ed);
                 }
             }
@@ -764,7 +678,7 @@ void tf_file_editor_draw(tf_file_editor *ed, cui_ctx *ui) {
     }
 
     if (!mopen && ed->open) {
-        if (ed->busy) {
+        if (ed->job) {
             /* Keep open while saving */
         } else if (ed->dirty) {
             ed->confirm_discard = true;
@@ -772,4 +686,5 @@ void tf_file_editor_draw(tf_file_editor *ed, cui_ctx *ui) {
             close_editor(ed);
         }
     }
+    if (ed->job) cui_request_wakeup(ui, 0.05f);
 }
